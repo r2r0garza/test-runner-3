@@ -1,0 +1,493 @@
+import { useEffect, useState } from "react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Art, Choice, Label, Panels } from "./shared";
+import {
+  agents,
+  envs,
+  flows,
+  phases,
+  providers,
+  type Application,
+  type Ticket,
+} from "./demo";
+import type { Preferences } from "./forms";
+
+type Job = { ticket: Ticket; agent: number; repo: string; stage: number };
+const running = (job: Job) => job.stage > 0 && job.stage < 7;
+export function useSessions(
+  tickets: Ticket[],
+  apps: Application[],
+  prefs: Preferences,
+) {
+  const [jobs, setJobs] = useState<Job[]>([]),
+    [enabled, setEnabled] = useState(false),
+    [last, setLast] = useState(0);
+  const active = jobs.filter(running);
+  const pending = tickets
+    .filter(
+      (t) =>
+        (!prefs.scope || t.index % 3 !== 1) &&
+        !jobs.some((j) => j.ticket === t),
+    )
+    .reverse();
+  function update(job: Job) {
+    setJobs((old) => [job, ...old.filter((j) => j.ticket !== job.ticket)]);
+  }
+  function poll() {
+    setLast(Date.now());
+  }
+  useEffect(() => {
+    if (!enabled) return;
+    const timer = setInterval(poll, prefs.minutes * 60000);
+    return () => clearInterval(timer);
+  }, [enabled, prefs.minutes]);
+  useEffect(() => {
+    if (!enabled || !pending.length || active.length >= prefs.limit) return;
+    const next = pending
+      .slice(0, prefs.limit - active.length)
+      .map((ticket) => ({
+        ticket,
+        agent: prefs.agent,
+        repo: apps[ticket.app].qa.split("\n")[0],
+        stage: 1,
+      }));
+    setJobs([...jobs, ...next]);
+  }, [enabled, jobs, tickets, apps, prefs]);
+  useEffect(() => {
+    if (!active.length) return;
+    const timer = setInterval(
+      () =>
+        setJobs((list) =>
+          list.map((j) => (running(j) ? { ...j, stage: j.stage + 1 } : j)),
+        ),
+      2000,
+    );
+    return () => clearInterval(timer);
+  }, [active.length]);
+  return {
+    active,
+    jobs,
+    pending,
+    enabled,
+    last,
+    poll,
+    update,
+    toggle: () => {
+      if (!enabled) poll();
+      setEnabled(!enabled);
+    },
+  };
+}
+type SessionProps = {
+  state: ReturnType<typeof useSessions>;
+  prefs: Preferences;
+  apps: Application[];
+  pick: (ticket: Ticket) => void;
+};
+export function Automation({ state, prefs, apps, pick }: SessionProps) {
+  const { enabled, last, poll, toggle, active, jobs, pending } = state;
+  function group(title: string, list: Ticket[]) {
+    return (
+      <section className="box">
+        <h2 className="toolbar">
+          {title} <span className="num">{list.length}</span>
+        </h2>
+        {list.length ? (
+          list.map((t) => {
+            const job = jobs.find((j) => j.ticket === t);
+            return (
+              <Button
+                variant="ghost"
+                key={t.id}
+                className="job"
+                onClick={() => pick(t)}
+              >
+                <Art index={t.app} />
+                <span>
+                  <small>
+                    #{t.id} · {apps[t.app].name} / {envs[t.env]}
+                  </small>
+                  <br />
+                  {t.title}
+                </span>
+                <span className="ml-auto text-primary">
+                  {job
+                    ? job.stage === 7
+                      ? "Review draft"
+                      : "Stopped"
+                    : agents[prefs.agent]}
+                </span>
+              </Button>
+            );
+          })
+        ) : (
+          <p className="foot">No tickets here.</p>
+        )}
+      </section>
+    );
+  }
+  return (
+    <div className="stack mt-6">
+      <section className="box pad stack">
+        <div className="row spread">
+          <div>
+            <h2>
+              Local runner{" "}
+              <span className={"pill " + (enabled ? "pass" : "")}>
+                {enabled ? "On" : last ? "Paused" : "Off"}
+              </span>
+            </h2>
+            <p>
+              {providers[prefs.ado]} every {prefs.minutes} min ·{" "}
+              {prefs.scope ? "Assigned to me" : "Team queue"} · Lowest ticket ID
+              first
+            </p>
+          </div>
+          <div className="row">
+            <Button variant="outline" onClick={poll}>
+              Poll now
+            </Button>
+            <Button onClick={toggle}>
+              {enabled ? "Pause intake" : "Start automation"}
+            </Button>
+          </div>
+        </div>
+        <small>
+          {last
+            ? "Last poll " + new Date(last).toLocaleTimeString() + " · "
+            : ""}
+          Simulated sessions · Pausing lets active sessions finish.
+        </small>
+      </section>
+      <h2>
+        Active sessions{" "}
+        <span className="num">
+          {active.length} / {prefs.limit}
+        </span>
+      </h2>
+      <div className="slots">
+        {Array.from(
+          { length: Math.max(active.length, prefs.limit) },
+          (_, i) => {
+            const j = active[i];
+            return j ? (
+              <Button
+                variant="outline"
+                className="box pad stack text-left h-auto whitespace-normal"
+                key={j.ticket.id}
+                onClick={() => pick(j.ticket)}
+              >
+                <span>
+                  #{j.ticket.id} · {agents[j.agent]} · {phases[j.stage]}
+                </span>
+                {j.ticket.title}
+                <progress
+                  className="w-full accent-primary"
+                  max={7}
+                  value={j.stage}
+                />
+              </Button>
+            ) : (
+              <p key={i} className="box pad">
+                Slot {i + 1} · Idle
+              </p>
+            );
+          },
+        )}
+      </div>
+      {group(last ? "Waiting" : "Eligible tickets", pending)}
+      {group(
+        "Session history",
+        jobs.filter((j) => !running(j)).map((j) => j.ticket),
+      )}
+    </div>
+  );
+}
+function Draft({
+  url,
+  action,
+  result,
+  title,
+  id,
+}: {
+  url: string;
+  action: string;
+  result: string;
+  title: string;
+  id: number;
+}) {
+  const locator = `getByRole('button', { name: ${JSON.stringify(action)} })`;
+  const spec = `import { test, expect } from '@playwright/test'\n\ntest(${JSON.stringify(title)}, async ({ page }) => {\n  await page.goto(${JSON.stringify(url)})\n  await page.${locator}.click()\n  await expect(page.getByText(${JSON.stringify(result)})).toBeVisible()\n})`;
+  return (
+    <>
+      <h3>{id}.spec.ts</h3>
+      <small>Locators</small>
+      <code>{locator}</code>
+      <pre>{spec}</pre>
+      <Button asChild variant="outline">
+        <a
+          download={`${id}.spec.ts`}
+          href={"data:text/plain;charset=utf-8," + encodeURIComponent(spec)}
+        >
+          Download draft
+        </a>
+      </Button>
+    </>
+  );
+}
+function Freeform() {
+  const [address, setAddress] = useState("https://www.google.com"),
+    [site, setSite] = useState(address),
+    [error, setError] = useState(""),
+    [explored, setExplored] = useState(false);
+  function load(explore: boolean) {
+    try {
+      const url = new URL(
+        /^https?:\/\//i.test(address) ? address : "https://" + address,
+      );
+      if (!["http:", "https:"].includes(url.protocol)) throw Error();
+      setSite(url.href);
+      setError("");
+      setExplored(explore);
+    } catch {
+      setError("Enter a valid website address.");
+    }
+  }
+  return (
+    <div className="studio">
+      <section className="box">
+        <form
+          className="row bg-muted p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            load(false);
+          }}
+        >
+          <Input
+            aria-label="Address"
+            value={address}
+            onChange={(e) => setAddress(e.target.value)}
+          />
+          <Button variant="outline">Load</Button>
+        </form>
+        <div className="viewport stack">
+          <h2>{new URL(site).hostname}</h2>
+          <form
+            className="stack"
+            onSubmit={(e) => {
+              e.preventDefault();
+              setExplored(true);
+            }}
+          >
+            <Input aria-label="Search" placeholder="Search" />
+            <Button variant="outline">Search</Button>
+          </form>
+          {explored && <p>Search results</p>}
+        </div>
+      </section>
+      <section className="box pad stack content-start">
+        <h2>Agent session</h2>
+        <Button onClick={() => load(true)}>Start exploration</Button>
+        {error && <p role="alert">{error}</p>}
+        {explored ? (
+          <Draft
+            title="Search"
+            url={site}
+            action="Search"
+            result="Search results"
+            id={0}
+          />
+        ) : (
+          <p>Simulated browser. No websites are contacted.</p>
+        )}
+      </section>
+    </div>
+  );
+}
+export function Studio({
+  state,
+  prefs,
+  apps,
+  pick,
+  tickets,
+  chosen,
+}: SessionProps & { tickets: Ticket[]; chosen: Ticket }) {
+  const [error, setError] = useState(false);
+  const t =
+    tickets.includes(chosen) || state.jobs.some((j) => j.ticket === chosen)
+      ? chosen
+      : tickets[0];
+  const job = state.jobs.find((j) => j.ticket === t),
+    stage = job?.stage ?? 0;
+  const [agent, setAgent] = useState(job?.agent ?? prefs.agent),
+    [repo, setRepo] = useState(0);
+  const options = t && !tickets.includes(t) ? [t, ...tickets] : tickets;
+  function guided(ticket: Ticket) {
+    const app = apps[ticket.app],
+      repos = app.qa.split("\n"),
+      url = ticket.env ? app.test : app.dev;
+    const [area, action, result, description] = flows[ticket.index],
+      busy = !!job && running(job);
+    const currentRepo = job?.repo ?? repos[repo] ?? repos[0];
+    return (
+      <>
+        <section className="box pad stack">
+          <div className="row flex-wrap">
+            <form
+              className="row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const id = String(new FormData(e.currentTarget).get("id"))
+                  .trim()
+                  .replace(/^#/, "");
+                const found = options.find((x) => String(x.id) === id);
+                setError(!found);
+                if (found) pick(found);
+              }}
+            >
+              <Input
+                className="w-30"
+                required
+                name="id"
+                aria-label="Ticket ID"
+                placeholder="Ticket ID"
+              />
+              <Button variant="outline">Find ticket</Button>
+            </form>
+            <Choice
+              label="Select ticket"
+              value={options.indexOf(ticket)}
+              items={options.map((x) => `#${x.id} · ${x.title}`)}
+              onChange={(i) => pick(options[i])}
+            />
+            <span className="pill">{envs[ticket.env]}</span>
+            <Label index={ticket.app} name={app.name} />
+          </div>
+          {error && <p role="alert">No matching ticket.</p>}
+          <div className="row flex-wrap">
+            QA repository
+            <Choice
+              label="QA repository"
+              disabled={busy}
+              items={repos}
+              value={repo}
+              onChange={setRepo}
+            />
+            <Choice
+              label="Session agent"
+              disabled={busy}
+              value={busy ? job.agent : agent}
+              items={agents}
+              onChange={setAgent}
+            />
+            <Button
+              onClick={() =>
+                state.update(
+                  busy
+                    ? { ...job, stage: -1 }
+                    : {
+                        ticket,
+                        stage: 1,
+                        agent,
+                        repo: repos[repo] ?? repos[0],
+                      },
+                )
+              }
+            >
+              {busy ? "Stop session" : "Start session"}
+            </Button>
+          </div>
+        </section>
+        <div className="studio">
+          <section className="box">
+            <div className="bg-muted p-3">{url}</div>
+            <div className="viewport stack">
+              {stage < 5 ? (
+                <>
+                  <h2>{ticket.title}</h2>
+                  <p>{stage > 0 ? phases[stage] + "…" : description}</p>
+                </>
+              ) : (
+                <>
+                  <h2>{area}</h2>
+                  <Button
+                    onClick={() => job && state.update({ ...job, stage: 7 })}
+                  >
+                    {action}
+                  </Button>
+                  {stage === 7 && <h3>{result}</h3>}
+                </>
+              )}
+            </div>
+            <div className="foot">
+              Simulated app, repository and ticket data
+            </div>
+          </section>
+          <section className="box pad stack content-start">
+            <h2>Agent session</h2>
+            <Panels
+              items={{
+                Activity:
+                  stage > 0 ? (
+                    phases.slice(1, stage + 1).map((s) => <p key={s}>{s}</p>)
+                  ) : (
+                    <p>
+                      {stage
+                        ? "Stopped"
+                        : "Start a session to explore this ticket."}
+                    </p>
+                  ),
+                Ticket: (
+                  <>
+                    <small>
+                      {app.ado}/_workitems/edit/{ticket.id}
+                    </small>
+                    <h3>Description</h3>
+                    <p>{description}</p>
+                    <p>Tags: {ticket.tags.join(", ") || "None"}</p>
+                  </>
+                ),
+                Repo: (
+                  <>
+                    <h3>QA working directory</h3>
+                    <code>/workspace/{currentRepo.split("/").pop()}</code>
+                    <p>{currentRepo}</p>
+                  </>
+                ),
+                Spec:
+                  stage === 7 ? (
+                    <Draft
+                      url={url}
+                      title={ticket.title}
+                      id={ticket.id}
+                      action={action}
+                      result={result}
+                    />
+                  ) : (
+                    <p>
+                      Locators and a Playwright draft appear after exploration.
+                    </p>
+                  ),
+              }}
+            />
+          </section>
+        </div>
+      </>
+    );
+  }
+  return (
+    <div className="mt-4">
+      <Panels
+        items={{
+          "Ticket exploration": t ? (
+            guided(t)
+          ) : (
+            <p>No matching tickets. Check application filters.</p>
+          ),
+          "Freeform URL": <Freeform />,
+        }}
+      />
+    </div>
+  );
+}

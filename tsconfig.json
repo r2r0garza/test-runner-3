@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "strict": true,
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "jsx": "react-jsx",
+    "skipLibCheck": true,
+    "paths": { "@/*": ["./apps/desktop/renderer/*"] }
+  },
+  "include": ["apps", "electron.vite.config.ts"]
+}

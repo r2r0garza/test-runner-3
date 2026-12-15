@@ -1,0 +1,37 @@
+{
+  "name": "relay",
+  "productName": "Relay",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@12.4.2",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "start": "electron-vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test apps/desktop/*.test.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^24",
+    "@types/react": "^19",
+    "@types/react-dom": "^19",
+    "@vitejs/plugin-react": "^5",
+    "electron": "^42",
+    "electron-vite": "^5",
+    "typescript": "^5.9",
+    "vite": "^7",
+    "@tailwindcss/vite": "^4",
+    "tailwindcss": "^4",
+    "prettier": "^3"
+  },
+  "dependencies": {
+    "react": "^19",
+    "react-dom": "^19",
+    "radix-ui": "^1",
+    "lucide-react": "^0.577",
+    "class-variance-authority": "^0.7",
+    "clsx": "^2",
+    "tailwind-merge": "^3"
+  }
+}
