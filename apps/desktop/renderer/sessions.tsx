@@ -11,7 +11,7 @@ import {
   type Application,
   type Ticket,
 } from "./demo";
-import type { Preferences } from "./forms";
+import { adoUrl, type Preferences } from "../config";
 
 type Job = { ticket: Ticket; agent: number; repo: string; stage: number };
 const running = (job: Job) => job.stage > 0 && job.stage < 7;
@@ -49,7 +49,7 @@ export function useSessions(
       .map((ticket) => ({
         ticket,
         agent: prefs.agent,
-        repo: apps[ticket.app].qa.split("\n")[0],
+        repo: apps[ticket.app].defaultQA,
         stage: 1,
       }));
     setJobs([...jobs, ...next]);
@@ -441,7 +441,7 @@ export function Studio({
                 Ticket: (
                   <>
                     <small>
-                      {app.ado}/_workitems/edit/{ticket.id}
+                      {adoUrl(app)}/_workitems/edit/{ticket.id}
                     </small>
                     <h3>Description</h3>
                     <p>{description}</p>

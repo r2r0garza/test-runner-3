@@ -3,4 +3,12 @@ import type { ProfileAPI } from "./profile";
 contextBridge.exposeInMainWorld("relay", {
   getProfile: (...args) => ipcRenderer.invoke("profile:get", ...args),
   setProfile: (...args) => ipcRenderer.invoke("profile:set", ...args),
+  getConfig: (...args) => ipcRenderer.invoke("profile:config", ...args),
+  saveApplication: (...args) =>
+    ipcRenderer.invoke("profile:application", ...args),
+  deleteLiveApplication: (...args) =>
+    ipcRenderer.invoke("profile:deleteLiveApplication", ...args),
+  savePreferences: (...args) =>
+    ipcRenderer.invoke("profile:preferences", ...args),
+  tools: (...args) => ipcRenderer.invoke("profile:tools", ...args),
 } satisfies ProfileAPI);

@@ -41,7 +41,15 @@ app
   .then(() => {
     const store = openProfiles(join(app.getPath("userData"), "relay.sqlite"));
     app.once("will-quit", store.close);
-    for (const action of ["get", "set"])
+    for (const action of [
+      "get",
+      "set",
+      "config",
+      "application",
+      "deleteLiveApplication",
+      "preferences",
+      "tools",
+    ])
       ipcMain.handle("profile:" + action, (event, ...args) =>
         store.request(
           event.sender === win?.webContents &&

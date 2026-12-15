@@ -1,4 +1,12 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import {
+  application,
+  preferences,
+  defaultStates,
+  models,
+  parseTags,
+  type Preferences,
+} from "../config";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -6,7 +14,8 @@ import { Choice } from "./shared";
 import {
   apps,
   envs,
-  defaultStates,
+  tickets,
+  qualifies,
   agents,
   providers,
   type Application,
@@ -17,66 +26,102 @@ export function Configure({
   save,
 }: {
   app?: Application;
-  save: (a: Application) => void;
+  save: (a: Application) => Promise<void>;
 }) {
   const [fields, setFields] = useState(app?.fields || []),
     [match, setMatch] = useState(Number(app?.match === "all")),
     [error, setError] = useState("");
+  const [tagText, setTags] = useState(app?.tags.join(", ") ?? ""),
+    [qa, setQA] = useState(app?.qa ?? ""),
+    [selected, setSelected] = useState(app?.defaultQA);
+  const repos = qa
+    .trim()
+    .split("\n")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const defaultQA = selected && repos.includes(selected) ? selected : repos[0];
+  const rules = {
+    tags: parseTags(tagText),
+    match: match ? "all" : "any",
+    fields,
+  };
+  const sample = apps.findIndex((a) => a.id === app?.id);
+  const preview = tickets.filter(
+    (t) => (sample < 0 || sample === t.app) && qualifies(t, rules),
+  );
   const labels = {
+    team: "Team",
     name: "Application name",
     dev: "Dev URL",
     test: "Test URL",
-    ado: "Azure DevOps work items URL",
+    organization: "ADO organization",
+    project: "ADO project",
+    owner: "QA owner field",
     front: "Frontend · GitHub URL",
     back: "Backend · GitHub URL",
   };
   return (
     <form
       className="stack"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         const data = new FormData(e.currentTarget);
         const get = (key: string) => String(data.get(key)).trim();
-        const qa = get("qa");
-        if (
-          qa
-            .split("\n")
-            .some((url) => !/^https?:\/\/\S+$/.test(url) || !URL.canParse(url))
-        )
-          return setError("Enter one full QA repository URL per line.");
-        save({
-          name: get("name"),
-          dev: get("dev"),
-          test: get("test"),
-          ado: get("ado"),
-          front: get("front"),
-          back: get("back"),
-          qa,
-          states: envs.map(get),
-          tags: get("tags")
-            .toLowerCase()
-            .split(",")
-            .map((s) => s.trim())
-            .filter(Boolean),
-          match: match ? "all" : "any",
-          fields: fields.map((row) => row.map((s) => s.trim())),
-        });
+        try {
+          await save(
+            application({
+              id: app?.id ?? crypto.randomUUID(),
+              team: get("team"),
+              defaultQA,
+              name: get("name"),
+              dev: get("dev"),
+              test: get("test"),
+              organization: get("organization"),
+              project: get("project"),
+              owner: get("owner"),
+              front: get("front"),
+              back: get("back"),
+              qa: qa.trim(),
+              states: envs.map(get),
+              ...rules,
+            }),
+          );
+        } catch (err) {
+          setError(
+            err instanceof Error ? err.message : "Cannot save application.",
+          );
+        }
       }}
     >
-      <small>Demo only. Changes reset when you leave Demo or reload.</small>
-      {Object.entries(labels).map(([key, label]) => (
-        <label key={key}>
-          {label}
-          <Input
-            required
-            name={key}
-            defaultValue={app?.[key as keyof typeof labels]}
-            {...(key === "name"
-              ? { maxLength: 32, pattern: ".*\\S.*" }
-              : { type: "url", pattern: "https?://.+" })}
+      <div className="grid grid-cols-2 gap-3">
+        {Object.entries(labels).map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <Input
+              required
+              name={key}
+              defaultValue={app?.[key as keyof typeof labels]}
+              type={label.includes("URL") ? "url" : "text"}
+              maxLength={key === "name" ? 32 : undefined}
+            />
+          </label>
+        ))}
+      </div>
+      <label>
+        QA repositories (one URL per line)
+        <Textarea required value={qa} onChange={(e) => setQA(e.target.value)} />
+      </label>
+      {defaultQA && (
+        <label>
+          Default QA repository
+          <Choice
+            label="Default QA repository"
+            items={repos}
+            value={repos.indexOf(defaultQA)}
+            onChange={(i) => setSelected(repos[i])}
           />
         </label>
-      ))}
+      )}
       <h3>Ticket states</h3>
       <div className="row">
         {envs.map((name, i) => (
@@ -96,7 +141,8 @@ export function Configure({
         <Input
           name="tags"
           placeholder="storefront, release-dec-2026"
-          defaultValue={app?.tags.join(", ")}
+          value={tagText}
+          onChange={(e) => setTags(e.target.value)}
         />
       </label>
       <Choice
@@ -146,10 +192,16 @@ export function Configure({
           </Button>
         </div>
       ))}
-      <label>
-        QA automation · GitHub URLs (one per line)
-        <Textarea required name="qa" defaultValue={app?.qa} />
-      </label>
+      <section className="rounded-lg bg-accent p-3">
+        <h3 aria-live="polite">{preview.length} matching demo tickets</h3>
+        <ul className="max-h-32 overflow-auto text-sm" tabIndex={0}>
+          {preview.map((t) => (
+            <li key={t.id}>
+              #{t.id} · {t.title}
+            </li>
+          ))}
+        </ul>
+      </section>
       {error && <p role="alert">{error}</p>}
       <Button>Save application</Button>
     </form>
@@ -257,23 +309,23 @@ export function NewRun({
     </>
   );
 }
-export const defaults = {
-  agent: 0,
-  ado: 0,
-  github: 0,
-  scope: 0,
-  limit: 2,
-  minutes: 5,
-};
-export type Preferences = typeof defaults;
 export function SettingsForm({
   prefs,
   save,
 }: {
   prefs: Preferences;
-  save: (p: Preferences) => void;
+  save: (p: Preferences) => Promise<void>;
 }) {
-  const [draft, setDraft] = useState(prefs);
+  const [draft, setDraft] = useState(prefs),
+    [error, setError] = useState(""),
+    [tools, setTools] = useState<Record<string, boolean>>();
+  useEffect(() => {
+    window.relay
+      .tools()
+      .then(setTools)
+      .catch(() => setTools({}));
+  }, []);
+  const choices = models[draft.agent];
   const options = {
     agent: ["Default agent", agents],
     ado: ["Azure DevOps", providers],
@@ -283,14 +335,23 @@ export function SettingsForm({
   return (
     <form
       className="stack"
-      onSubmit={(e) => {
+      onSubmit={async (e) => {
         e.preventDefault();
         const data = new FormData(e.currentTarget);
-        save({
-          ...draft,
-          limit: Number(data.get("limit")),
-          minutes: Number(data.get("minutes")),
-        });
+        try {
+          await save(
+            preferences({
+              ...draft,
+              workspace: data.get("workspace"),
+              limit: Number(data.get("limit")),
+              minutes: Number(data.get("minutes")),
+            }),
+          );
+        } catch (err) {
+          setError(
+            err instanceof Error ? err.message : "Cannot save settings.",
+          );
+        }
       }}
     >
       {Object.entries(options).map(([key, [label, items]]) => (
@@ -299,11 +360,30 @@ export function SettingsForm({
           <Choice
             label={label}
             items={[...items]}
-            value={draft[key as keyof Preferences]}
-            onChange={(i) => setDraft({ ...draft, [key]: i })}
+            value={draft[key as keyof typeof options]}
+            onChange={(i) =>
+              setDraft({
+                ...draft,
+                [key]: i,
+                model: key === "agent" ? "" : draft.model,
+              })
+            }
           />
         </label>
       ))}
+      <label>
+        Model
+        <Choice
+          label="Model"
+          items={choices.map((m) => m || "Agent default")}
+          value={choices.indexOf(draft.model)}
+          onChange={(i) => setDraft({ ...draft, model: choices[i] })}
+        />
+      </label>
+      <label>
+        Workspace directory
+        <Input required name="workspace" defaultValue={prefs.workspace} />
+      </label>
       <label>
         Poll interval (minutes)
         <Input
@@ -326,7 +406,21 @@ export function SettingsForm({
           defaultValue={prefs.limit}
         />
       </label>
-      <small>Simulated connections. Changes apply to new sessions.</small>
+      <small role="status">
+        {tools
+          ? Object.entries(tools)
+              .map(
+                ([name, found]) =>
+                  `${name}: ${found ? "installed" : "not found"}`,
+              )
+              .join(" · ") || "Tool check unavailable"
+          : "Checking installed tools…"}
+      </small>
+      <small>
+        Sign-in not checked. Use CLI sign-in or OS credential storage. Settings
+        are local to this device.
+      </small>
+      {error && <p role="alert">{error}</p>}
       <Button>Save settings</Button>
     </form>
   );

@@ -13,3 +13,9 @@ Personal settings choose Azure CLI or ADO REST, GitHub CLI or REST, Claude Code/
 ## Acceptance
 
 Save different rules for two apps and restart. Confirm editing one does not affect the other. Test Any with `storefront, storefront-app, storefront-release-1`, All with `storefront, release-dec-2026`, then add and remove `Platform = Web`. Verify clearing all filters restores untagged tickets. Missing tools must not prevent opening Settings.
+
+## Verification — Phase 2
+
+Typecheck, production build and six tests passed. Tests cover SQLite reopening, isolated edits, shared preferences, both tag examples, multiple field conditions, clearing filters, invalid inputs and an empty PATH. In disposable Electron, Storefront preview showed six matches for Any; saved the application and checked Tab, Escape and focus return in Settings.
+
+Tool detection checks installation only. Model choices are static; actual account access, CLI capabilities and REST credential retrieval are not verified. Live has local setup only.

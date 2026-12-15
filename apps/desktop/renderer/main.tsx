@@ -15,21 +15,10 @@ import { Button } from "@/components/ui/button";
 import { TableRow, TableCell as Cell } from "@/components/ui/table";
 import { Choice, Grid, Label, Modal, Panels } from "./shared";
 import { initialFilters, Overview } from "./Overview";
-import {
-  apps as samples,
-  tickets,
-  envs,
-  matchesTags,
-  type Ticket,
-} from "./demo";
-import {
-  Configure,
-  defaults,
-  NewRun,
-  initialRuns,
-  SettingsForm,
-} from "./forms";
+import { apps as samples, tickets, envs, qualifies, type Ticket } from "./demo";
+import { Configure, NewRun, initialRuns, SettingsForm } from "./forms";
 import { Automation, Studio, useSessions } from "./sessions";
+import { defaults, adoUrl } from "../config";
 import "./theme.css";
 declare global {
   interface Window {
@@ -79,34 +68,13 @@ function Shell() {
   return (
     <>
       {error && <p role="alert">{error}</p>}
-      {profile === "Live" ? (
-        <>
-          <header>
-            <div className="row spread">
-              {brand}
-              {selector}
-            </div>
-          </header>
-          <main className="stack">
-            <h1>Set up Relay</h1>
-            <section className="box pad stack">
-              <h2>Add your first application</h2>
-              <p>
-                Your live workspace is empty. To get started, you’ll need your
-                Dev and Test URLs, Azure DevOps project and QA repository.
-              </p>
-              <p>
-                Live configuration is not available yet. Switch to Demo to
-                explore sample tickets.
-              </p>
-              <Button className="w-fit" onClick={() => select(0)}>
-                Switch to Demo
-              </Button>
-            </section>
-          </main>
-        </>
-      ) : (
-        profile && <Demo brand={brand} selector={selector} />
+      {profile && (
+        <Workspace
+          key={profile}
+          profile={profile}
+          brand={brand}
+          selector={selector}
+        />
       )}
     </>
   );
@@ -116,17 +84,45 @@ type Popup =
   | { kind: "detail"; ticket: Ticket }
   | { kind: "new"; ticket?: Ticket }
   | { kind: "configure"; index: number }
+  | {
+      kind: "delete";
+      app: (typeof samples)[number];
+      error?: string;
+      busy?: boolean;
+    }
   | { kind: "result"; id: number };
-function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
-  const [page, setPage] = useState(0),
+function Workspace({
+  profile,
+  brand,
+  selector,
+}: {
+  profile: Profile;
+  brand: ReactNode;
+  selector: ReactNode;
+}) {
+  const live = profile === "Live";
+  const [loading, setLoading] = useState("Loading settings…");
+  const [page, setPage] = useState(live ? 3 : 0),
     [popup, show] = useState<Popup>(),
-    [apps, setApps] = useState(samples),
+    [apps, setApps] = useState(live ? [] : samples),
     [filters, setFilters] = useState(initialFilters),
     [runs, setRuns] = useState(initialRuns),
     [chosen, choose] = useState(tickets[0]),
     [prefs, setPrefs] = useState(defaults),
     [synced, setSynced] = useState(false);
-  const visible = tickets.filter((t) => matchesTags(t, apps)),
+  useEffect(() => {
+    window.relay
+      .getConfig(profile)
+      .then(({ apps, prefs }) => {
+        const merged = new Map((live ? [] : samples).map((a) => [a.id, a]));
+        for (const a of apps) merged.set(a.id, a);
+        setApps([...merged.values()]);
+        setPrefs(prefs);
+        setLoading("");
+      })
+      .catch(() => setLoading("Cannot read settings. Restart Relay."));
+  }, [profile, live]);
+  const visible = live ? [] : tickets.filter((t) => qualifies(t, apps[t.app])),
     state = useSessions(visible, apps, prefs);
   useEffect(() => {
     const next = Math.min(
@@ -146,6 +142,7 @@ function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
     );
     return () => clearTimeout(timer);
   }, [runs]);
+  if (loading) return <main role="status">{loading}</main>;
   function go(i: number) {
     show(undefined);
     setPage(i);
@@ -175,8 +172,8 @@ function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
           "Relay demo",
           <>
             <p>
-              All integrations and results are simulated. Changes reset when you
-              leave Demo or reload.
+              Integrations and results are simulated. Only settings and
+              application rules persist.
             </p>
             <Panels
               items={Object.fromEntries(
@@ -211,7 +208,7 @@ function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
             </p>
             <small>Tags: {t.tags.join(", ") || "None"}</small>
             <code>
-              {a.ado}/_workitems/edit/{t.id}
+              {adoUrl(a)}/_workitems/edit/{t.id}
             </code>
             <div className="row justify-end">
               <Button variant="outline" onClick={() => pick(t)}>
@@ -223,14 +220,56 @@ function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
           </>,
         );
       }
+      case "delete": {
+        const { app, busy } = data;
+        const close = () => {
+          if (!busy) show(undefined);
+        };
+        async function remove() {
+          show({ kind: "delete", app, busy: true });
+          try {
+            await window.relay.deleteLiveApplication(app.id);
+            setApps((list) => list.filter((a) => a.id !== app.id));
+            show(undefined);
+          } catch {
+            show({
+              kind: "delete",
+              app,
+              error:
+                "Could not delete this application. Reload Relay and try again.",
+            });
+          }
+        }
+        return (
+          <Modal title={`Delete ${app.name}?`} close={close}>
+            <p>
+              This permanently removes the local configuration for {app.name} on{" "}
+              {app.team}. Your Azure DevOps project and repositories won’t be
+              deleted.
+            </p>
+            {data.error && <p role="alert">{data.error}</p>}
+            <div className="row justify-end">
+              <Button variant="outline" disabled={busy} onClick={close}>
+                Cancel
+              </Button>
+              <Button variant="destructive" disabled={busy} onClick={remove}>
+                Delete application
+              </Button>
+            </div>
+          </Modal>
+        );
+      }
       case "configure":
         return modal(
           apps[data.index] ? "Configure application" : "Add application",
           <Configure
             app={apps[data.index]}
-            save={(a) => {
+            save={async (a) => {
               const updated = apps.slice();
-              updated[data.index] = a;
+              updated[data.index] = await window.relay.saveApplication(
+                profile,
+                a,
+              );
               setApps(updated);
               setFilters({ ...filters, offset: 0 });
               show(undefined);
@@ -242,8 +281,8 @@ function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
           "Personal settings",
           <SettingsForm
             prefs={prefs}
-            save={(p) => {
-              setPrefs(p);
+            save={async (p) => {
+              setPrefs(await window.relay.savePreferences(p));
               show(undefined);
             }}
           />,
@@ -316,41 +355,67 @@ function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
       <header>
         <div className="row">
           {brand}
-          <div className="row team">
-            <span className="orange" />
-            Team Orange
-          </div>
-          <nav>
-            {pages.map((name, i) => {
-              const Icon = icons[i];
-              return (
-                <Button
-                  variant="ghost"
-                  key={name}
-                  aria-current={page === i ? "page" : undefined}
-                  onClick={() => go(i)}
-                >
-                  <Icon />
-                  {name}
-                </Button>
-              );
-            })}
-          </nav>
+          {live ? (
+            <div className="ml-auto" />
+          ) : (
+            <>
+              <div className="row team">
+                <span className="orange" />
+                {apps.every((a) => a.team === apps[0].team)
+                  ? apps[0].team
+                  : "All teams"}
+              </div>
+              <nav>
+                {pages.map((name, i) => {
+                  const Icon = icons[i];
+                  return (
+                    <Button
+                      variant="ghost"
+                      key={name}
+                      aria-current={page === i ? "page" : undefined}
+                      onClick={() => go(i)}
+                    >
+                      <Icon />
+                      {name}
+                    </Button>
+                  );
+                })}
+              </nav>
+            </>
+          )}
           {selector}
-          <Button
-            variant="ghost"
-            size="icon"
-            aria-label="Demo guide"
-            onClick={() => show({ kind: "guide" })}
-          >
-            <CircleHelp />
-          </Button>
-          <span className="avatar">JD</span>
+          {live ? (
+            <Button
+              variant="outline"
+              onClick={() => show({ kind: "settings" })}
+            >
+              <Settings />
+              Settings
+            </Button>
+          ) : (
+            <>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label="Demo guide"
+                onClick={() => show({ kind: "guide" })}
+              >
+                <CircleHelp />
+              </Button>
+              <span className="avatar">JD</span>
+            </>
+          )}
         </div>
       </header>
       <main>
         <div className="row spread">
-          <h1 tabIndex={-1}>{page ? pages[page] : "Team overview"}</h1>
+          <h1 tabIndex={-1}>
+            {live && !apps.length
+              ? "Set up Relay"
+              : page
+                ? pages[page]
+                : "Team overview"}
+          </h1>
           <div className="row gap-3">
             {!page && (
               <>
@@ -451,23 +516,49 @@ function Demo({ brand, selector }: { brand: ReactNode; selector: ReactNode }) {
             tickets={visible}
           />
         )}
-        {page === 3 && (
+        {live && (
+          <p className="mt-3">
+            {!apps.length && "Add your first application. "}Configuration is
+            local. Live providers are not connected.
+          </p>
+        )}
+        {page === 3 && apps.length > 0 && (
           <section className="box mt-6">
             <Grid
-              columns={["Application", "Azure DevOps", "QA repositories", ""]}
+              columns={[
+                "Application",
+                "Team",
+                "Azure DevOps",
+                "QA repositories",
+                "",
+              ]}
             >
               {apps.map((a, i) => (
-                <TableRow key={i} onClick={() => configure(i)}>
+                <TableRow key={a.id} onClick={() => configure(i)}>
                   <Cell>
                     <Label index={i} name={a.name} />
                   </Cell>
-                  <Cell>{a.ado}</Cell>
+                  <Cell>{a.team}</Cell>
+                  <Cell>{adoUrl(a)}</Cell>
                   <Cell>{a.qa.split("\n").length}</Cell>
                   <Cell>
                     <Button variant="outline">
                       <Settings />
                       Configure
                     </Button>
+                    {live && (
+                      <Button
+                        variant="ghost"
+                        className="ml-2 text-destructive"
+                        aria-label={`Delete ${a.name}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          show({ kind: "delete", app: a });
+                        }}
+                      >
+                        Delete
+                      </Button>
+                    )}
                   </Cell>
                 </TableRow>
               ))}

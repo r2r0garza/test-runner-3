@@ -11,7 +11,7 @@ pnpm build      # create out/
 pnpm start      # preview the built desktop app
 ```
 
-Demo starts with 18 sample tickets. Runs, settings, automation and studio sessions are simulations held in memory. Reloading or switching to Live clears demo changes. Live shows setup only; there are no external connections. Only the selected profile is saved, in `relay.sqlite` under Electron's user data directory.
+Demo starts with 18 sample tickets. Runs, automation and Studio sessions reset on reload or profile change. Live supports local setup without provider connections. Applications and rules are separate for Demo and Live; personal settings are shared. Both are saved with the selected profile in `relay.sqlite` under Electron’s user data directory. Open Settings from Automation in Demo or the header in Live. Tool detection checks PATH, not sign-in.
 
 To check persistence, switch to and wait for Live setup, quit Relay completely, then run `pnpm start` again. The app should reopen on setup. Switch back to Demo to see the sample queue.
 

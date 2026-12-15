@@ -1,19 +1,8 @@
+import { defaultStates, normalize, type Application } from "../config.ts";
+export type { Application };
 export const envs = ["Dev", "Test"],
-  defaultStates = ["Ready to Test", "Ready to Test/UAT"],
   priorities = ["High", "Medium", "Low"];
-export type Application = {
-  name: string;
-  dev: string;
-  test: string;
-  ado: string;
-  front: string;
-  back: string;
-  qa: string;
-  tags: string[];
-  states: string[];
-  match: string;
-  fields: string[][];
-};
+
 export const apps: Application[] = [
   "Storefront",
   "Admin Portal",
@@ -29,7 +18,12 @@ export const apps: Application[] = [
     name,
     dev: `https://dev.${id}.example.com`,
     test: `https://test.${id}.example.com`,
-    ado: "https://dev.azure.com/orange/" + id,
+    id,
+    team: "Team Orange",
+    organization: "orange",
+    project: id,
+    owner: "Custom.QAOwner",
+    defaultQA: base + "-qa",
     front: base + "-web",
     back: base + "-api",
     qa: base + "-qa",
@@ -91,21 +85,23 @@ function demoFields(t: Ticket) {
     Platform: t.id % 2 ? "Mobile" : "Web",
   };
 }
-export function matchesTags(t: Ticket, apps: Application[]) {
-  const { tags, match, fields = [] } = apps[t.app];
+export function qualifies(
+  t: Ticket,
+  { tags, match, fields }: Pick<Application, "tags" | "match" | "fields">,
+) {
   const values = Object.entries(demoFields(t));
   if (
     !fields.every(([name, value]) =>
       values.some(
         ([k, v]) =>
-          k.toLowerCase() === name.toLowerCase() &&
-          v.toLowerCase() === value.toLowerCase(),
+          normalize(k) === normalize(name) && normalize(v) === normalize(value),
       ),
     )
   )
     return false;
   if (!tags?.length) return true;
-  const has = (tag: string) => t.tags.includes(tag);
+  const has = (tag: string) =>
+    t.tags.some((v) => normalize(v) === normalize(tag));
   return match === "all" ? tags.every(has) : tags.some(has);
 }
 export const flows = [
@@ -218,7 +214,7 @@ export const flows = [
     "Display a warning when fewer than five units remain.",
   ],
 ];
-export const agents = ["Claude Code", "GitHub Copilot", "Codex"],
+export const agents = ["Claude Code", "GitHub Copilot CLI", "Codex"],
   providers = ["Azure CLI (az)", "REST API"];
 export const phases = [
   "Waiting",
