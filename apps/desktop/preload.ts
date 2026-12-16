@@ -1,6 +1,8 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ProfileAPI } from "./profile";
 contextBridge.exposeInMainWorld("relay", {
+  testAccounts:(...args)=>ipcRenderer.invoke('profile:testAccounts',...args),
+  qa:(...args)=>ipcRenderer.invoke('profile:qa',...args),
   browser:(...args)=>ipcRenderer.invoke('profile:browser',...args),
   explore:(...args)=>ipcRenderer.invoke('profile:explore',...args),
   sample:(...args)=>ipcRenderer.invoke('profile:sample',...args),

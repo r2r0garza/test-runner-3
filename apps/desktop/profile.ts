@@ -14,9 +14,12 @@ import { agents, type LoginHelper, type Session } from "./agents.ts";
 import { detectTools } from "./tools.ts";
 import { adoTickets, githubPullRequests, linkPullRequests, type Ticket } from "./integrations.ts";
 import { jobId, workspaces, type Workspace } from "./workspaces.ts";
+import { qaRuntime, type Account, type AccountInput, type QARequest, type QAView, type Vault } from './runtime.ts';
 export type LiveTicket = Ticket & { jobId: string; workspace?: Workspace };
 export type Profile = "Demo" | "Live";
 export interface ProfileAPI {
+  testAccounts(id:string,environment:number,account?:AccountInput):Promise<Account[]>;
+  qa(id:string,input:QARequest):Promise<QAView>;
   browser(id:string,input:Input):Promise<Frame|undefined>;
   explore(url:string):Promise<void>;
   sample(id:number):Promise<string[]>;
@@ -46,7 +49,7 @@ function savedApplication(settings: unknown) {
     saved.ado = `https://dev.azure.com/${encodeURIComponent(saved.organization)}/${encodeURIComponent(saved.project)}`;
   return application(saved);
 }
-export function openProfiles(path: string) {
+export function openProfiles(path: string, vault?:Vault) {
   const db = new DatabaseSync(path);
   try {
     const version = db.prepare("PRAGMA user_version").get()?.user_version;
@@ -61,6 +64,7 @@ export function openProfiles(path: string) {
     PRAGMA user_version=2; COMMIT;`);
     else if (version !== 2) throw Error("Unsupported Relay database version");
     const spaces = workspaces(db);
+    const qa = qaRuntime(db,vault);
     const runner = agents(db);
     const browsers=new Map<string,BrowserSession>();
     function open(id:string,options:Launch){
@@ -73,7 +77,7 @@ export function openProfiles(path: string) {
       session.close=()=>{if(browsers.get(id)===session)browsers.delete(id);close()};
       return session;
     }
-    function stop(){runner.stop();for(const b of browsers.values())b.close()}
+    function stop(){qa.stop();runner.stop();for(const b of browsers.values())b.close()}
     const eligible = new Map<string, { app: Application; ticket: Ticket }>();
     const read = db.prepare("SELECT profile FROM preferences WHERE id=1");
     const save = db.prepare("UPDATE preferences SET profile=? WHERE id=1");
@@ -85,6 +89,13 @@ export function openProfiles(path: string) {
         if (action === "get" && !args.length)
           return profile(read.get()?.profile);
         if (action === "tools" && !args.length) return detectTools();
+        if(action==='testAccounts'){
+          const [id,env,account]=args;
+          if(read.get()?.profile!=='Live'||typeof id!=='string'||(env!==0&&env!==1)||![2,3].includes(args.length)||!db.prepare("SELECT 1 FROM applications WHERE profile='Live' AND id=?").get(id))throw Error('Select a saved Live application.');
+          const scope=JSON.stringify([id,env]);
+          if(account!==undefined)qa.saveAccount(scope,account as AccountInput);
+          return qa.accounts(scope);
+        }
         if(action==='browser'&&args.length===2&&typeof args[0]==='string'){
           const b=browsers.get(args[0]), input=args[1] as Input;
           if(!b)return;
@@ -121,8 +132,8 @@ export function openProfiles(path: string) {
         }
         if ((action === 'activity' || action === 'cancelAgent') && args.length===1 && typeof args[0]==='string' && read.get()?.profile==='Live')
           return action==='activity'?runner.read(args[0]):runner.cancel(args[0]);
-        if ((action === 'startAgent' && (args.length===4 || args.length===5)) || (action === "prepareWorkspace" && (args.length === 1 || args.length === 2))) {
-          const [id, repo] = args;
+        if ((action==='qa' && args.length===2) || (action === 'startAgent' && (args.length===4 || args.length===5)) || (action === "prepareWorkspace" && (args.length === 1 || args.length === 2))) {
+          const id = args[0], repo = action==='qa' ? undefined : args[1];
           const match = typeof id === "string" && eligible.get(id);
           if (read.get()?.profile !== "Live" || !match || (repo !== undefined && typeof repo !== "string"))
             throw Error("Refresh Live tickets before preparing a workspace.");
@@ -133,8 +144,26 @@ export function openProfiles(path: string) {
           const prefs = personal ? preferences(JSON.parse(String(personal))) : defaults;
           const prepare=()=>spaces.prepare(prefs.workspace, match.app, match.ticket, repo);
           if(action==='prepareWorkspace')return prepare();
+          const {app,ticket}=match;
+          const scope=JSON.stringify([app.id,ticket.environment]);
+          const work=spaces.lookup(String(id));
+          if(action==='qa'){
+            if(!work)throw Error('Prepare the ticket worktree first.');
+            const target=[app.dev,app.test][ticket.environment];
+            if(!target)throw Error('Check the application state mapping and refresh Live tickets.');
+            const verify=async()=>{
+              await prepare();
+              if(eligible.get(String(id))!==match || read.get()?.profile!=='Live' || runner.read(String(id))?.status==='running')throw Error('Stop the session and refresh Live tickets before running.');
+            };
+            return verify().then(()=>qa.request(work,scope,target,args[1] as QARequest,async()=>{
+              const fresh=await adoTickets(app,prefs);
+              if(!fresh.some(t=>jobId(app,t)===id))throw Error('Ticket state, eligibility or readiness changed. Refresh Live tickets and reopen Studio.');
+              await verify();
+            }));
+          }
+          if(work && qa.busy(work.directory))throw Error('Wait for the draft check to finish.');
           const {agent,model}=preferences({...prefs,agent:args[2],model:args[3]});
-          return runner.start(String(id),agent,model,match.ticket,prepare,prefs.limit,criteria=>open(String(id),{url:match.ticket.environment?match.app.test:match.app.dev,criteria}),args[4] as LoginHelper|undefined);
+          return runner.start(String(id),agent,model,match.ticket,prepare,prefs.limit,criteria=>open(String(id),{url:match.ticket.environment?match.app.test:match.app.dev,criteria}),args[4] as LoginHelper|undefined,qa.accounts(scope).map(({role,username,password})=>({role,username,password})));
         }
         if (action === "refresh" && args.length === 2) {
           if (read.get()?.profile !== "Live") throw Error("Live provider request required");
@@ -191,6 +220,7 @@ export function openProfiles(path: string) {
             .prepare("DELETE FROM applications WHERE profile='Live' AND id=?")
             .run(id);
           if (result.changes !== 1) throw Error("Application not found");
+          for(const env of [0,1,null])db.prepare('DELETE FROM qa_accounts WHERE scope=?').run(JSON.stringify([id,env]));
           eligible.clear();
           return;
         }

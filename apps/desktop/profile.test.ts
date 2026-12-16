@@ -41,6 +41,28 @@ test("legacy application records load as ADO project URLs", (t) => {
   assert.equal(row.apps[0].ado, "https://dev.azure.com/r2r0garza/Larkspur");
   db.close();
 });
+test('accounts are available before ticket refresh and isolated by application', () => {
+  const store = openProfiles(':memory:', {
+    isEncryptionAvailable: () => true, getSelectedStorageBackend: () => 'gnome_libsecret',
+    encryptString: s => Buffer.from(s).reverse(), decryptString: b => Buffer.from(b).reverse().toString(),
+  });
+  try {
+    const app = {team:'Team',name:'QA',dev:'https://dev.example.com',test:'https://test.example.com',ado:'https://dev.azure.com/org/project',owner:'Custom.QAOwner',front:'https://github.com/org/web',back:'https://github.com/org/api',qa:'https://github.com/org/qa',defaultQA:'https://github.com/org/qa',tags:[],states:['Ready','UAT'],match:'any',fields:[]};
+    for(const id of ['one','two'])store.request(true,'application',['Live',{...app,id}]);
+    const read=(id:string,env:number)=>store.request(true,'testAccounts',[id,env]);
+    assert.throws(()=>read('one',0));
+    store.request(true,'set',['Live']);
+    assert.throws(()=>read('missing',0));
+    const account={role:'Producer',username:'QA_USER',password:'QA_PASS',shared:true,login:'demo',secret:'private'};
+    const saved=store.request(true,'testAccounts',['one',0,account]);
+    assert.doesNotMatch(JSON.stringify(saved),/private|demo|encrypted/);
+    assert.deepEqual(read('one',1),saved);
+    assert.deepEqual(read('two',0),[]);
+    store.request(true,'testAccounts',['one',1,{...account,shared:false,username:'TEST_USER'}]);
+    assert.deepEqual(read('one',0),saved);
+    assert.match(JSON.stringify(read('one',1)),/TEST_USER/);
+  } finally {store.close()}
+});
 test("IPC rejects untrusted, unknown and malformed requests without writing", () => {
   const db = openProfiles(":memory:");
   const request = db.request;

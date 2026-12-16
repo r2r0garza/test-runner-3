@@ -68,7 +68,7 @@ async function git(cwd: string, ...args: string[]) {
 export async function unpublishedSpecs(work: Workspace) {
   if (!work.base) return [];
   const status = await git(work.directory, 'status', '--porcelain=v1', '-z', '--no-renames', '--untracked-files=all');
-  return status.split('\0').map(row => row.slice(3)).filter(path =>
+  return status.split('\0').filter(row => !row.slice(0,2).includes('D')).map(row => row.slice(3)).filter(path =>
     !path.split('/').includes('node_modules') && /\.(spec|test)\.[cm]?[jt]sx?$/i.test(path),
   );
 }

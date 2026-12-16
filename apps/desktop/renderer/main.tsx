@@ -15,6 +15,7 @@ import { liveTicket } from "./live";
 import { RichText } from "./RichText";
 import { Button } from "@/components/ui/button";
 import { TableRow, TableCell as Cell } from "@/components/ui/table";
+import { TestAccounts } from './DraftRun';
 import { Choice, Grid, Label, Modal, Panels } from "./shared";
 import { initialFilters, Overview } from "./Overview";
 import { apps as samples, tickets, envs, qualifies, type Ticket } from "./demo";
@@ -85,6 +86,7 @@ type Popup =
   | { kind: "guide" | "settings" }
   | { kind: "detail"; ticket: Ticket }
   | { kind: "new"; ticket?: Ticket }
+  | { kind: "accounts"; index: number }
   | { kind: "configure"; index: number }
   | {
       kind: "delete";
@@ -108,7 +110,7 @@ function Workspace({
     [popup, show] = useState<Popup>(),
     [apps, setApps] = useState(live ? [] : samples),
     [filters, setFilters] = useState(initialFilters),
-    [runs, setRuns] = useState(initialRuns),
+    [runs, setRuns] = useState(live ? [] : initialRuns),
     [chosen, choose] = useState(tickets[0]),
     [prefs, setPrefs] = useState(defaults),
     [synced, setSynced] = useState(false),
@@ -182,6 +184,7 @@ function Workspace({
     show({ kind: "configure", index });
   }
   function run(ticket?: Ticket) {
+    if (live) return ticket ? pick(ticket) : go(2);
     show({ kind: "new", ticket });
   }
   function dialog(data: Popup) {
@@ -193,6 +196,10 @@ function Workspace({
       );
     }
     switch (data.kind) {
+      case 'accounts': {
+        const app=apps[data.index];
+        return modal(`${app.name} · Test accounts`, <TestAccounts id={app.id}/>);
+      }
       case "guide":
         return modal(
           "Relay demo",
@@ -384,16 +391,14 @@ function Workspace({
       <header>
         <div className="row">
           {brand}
-          {live ? (
-            <div className="ml-auto" />
-          ) : (
-            <>
+          {!live && (
               <div className="row team">
                 <span className="orange" />
                 {apps.every((a) => a.team === apps[0].team)
                   ? apps[0].team
                   : "All teams"}
               </div>
+          )}
               <nav>
                 {pages.map((name, i) => {
                   const Icon = icons[i];
@@ -410,8 +415,6 @@ function Workspace({
                   );
                 })}
               </nav>
-            </>
-          )}
           {selector}
           {live ? (
             <Button
@@ -439,7 +442,7 @@ function Workspace({
       <main>
         <div className="row spread">
           <h1 tabIndex={-1}>
-            {live && !apps.length
+            {live && !apps.length && page === 3
               ? "Set up Relay"
               : page
                 ? pages[page]
@@ -465,7 +468,7 @@ function Workspace({
                 <Plus />
                 Add application
               </Button>
-            ) : page === 4 ? (
+            ) : live ? null : page === 4 ? (
               <Button
                 variant="outline"
                 onClick={() => show({ kind: "settings" })}
@@ -533,7 +536,7 @@ function Workspace({
                 </TableRow>
               ))}
             </Grid>
-            <div className="foot">Simulated Playwright results</div>
+            <div className="foot">{live ? 'Live run history is not available yet. View draft results in Agent studio.' : 'Simulated Playwright results'}</div>
           </section>
         )}
         {page === 2 && (
@@ -569,6 +572,7 @@ function Workspace({
                       <Settings />
                       Configure
                     </Button>
+                    {live && <Button variant="outline" className="ml-2" onClick={e=>{e.stopPropagation();show({kind:'accounts',index:i})}}>Test accounts</Button>}
                     {live && (
                       <Button
                         variant="ghost"

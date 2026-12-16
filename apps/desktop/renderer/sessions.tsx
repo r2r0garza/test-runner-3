@@ -1,4 +1,5 @@
 import { Browser, Freeform } from "./Browser";
+import { DraftRun } from "./DraftRun";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -560,7 +561,7 @@ export function Studio({
                   {busy
                     ? "Opening Chromium…"
                     : stage === 7
-                      ? "Review the draft in Spec. Tests have not been verified."
+                      ? "Review and run the draft in Spec."
                       : id
                         ? "Start a session to open this environment."
                         : description}
@@ -678,6 +679,9 @@ export function Studio({
                 ),
                 Spec: ticket.jobId ? (
                   <>
+                    {workspace && !busy && (
+                      <DraftRun key={ticket.jobId} id={ticket.jobId} url={url} environment={ticket.env ? 'Test' : 'Dev'} />
+                    )}
                     {session?.criteria?.map((text, i) => (
                       <p key={i}>
                         AC {i + 1}: {text}

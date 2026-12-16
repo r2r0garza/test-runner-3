@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog, shell } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openProfiles } from "./profile";
@@ -39,7 +39,7 @@ function fail(error: unknown) {
 app
   .whenReady()
   .then(() => {
-    const store = openProfiles(join(app.getPath("userData"), "relay.sqlite"));
+    const store = openProfiles(join(app.getPath("userData"), "relay.sqlite"), safeStorage);
     app.once("will-quit", store.close);
     app.on('browser-window-created', (_, window) => {
       window.on('closed', store.stop);
@@ -67,7 +67,7 @@ app
       "preferences",
       "tools",
       "refresh",
-      "prepareWorkspace",
+      "prepareWorkspace", "qa", "testAccounts",
       "startAgent", "activity", "cancelAgent", "browser", "explore", "sample",
     ])
       ipcMain.handle("profile:" + action, (event, ...args) =>
