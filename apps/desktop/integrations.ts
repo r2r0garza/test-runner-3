@@ -13,7 +13,7 @@ export type Ticket = {
   environment: number;
   url: string;
   attachments: { name: string; url: string }[];
-  pullRequests: { title: string; url: string; state: string; files?: { path: string; additions: number; deletions: number }[] }[];
+  pullRequests: { title: string; url: string; state: string; revision?: string; files?: { path: string; additions: number; deletions: number }[] }[];
 };
 export type ProviderOptions = { run?: (command: string, args: string[]) => Promise<string>; pageSize?: number };
 export function redactSensitive(value: string) {
@@ -85,14 +85,15 @@ export function linkPullRequests(tickets: Ticket[], pullRequests: any[]): Ticket
     for (const pr of pullRequests) {
       const body = String(pr.body ?? "");
       const mentions = [...body.matchAll(/(?:\bAB#|\b#)(\d+)\b/gi)].some((match) => Number(match[1]) === ticket.id);
-      if (!mentions || typeof pr.url !== "string" || urls.has(pr.url)) continue;
-      urls.add(pr.url);
-      linked.push({
+      if (typeof pr.url !== "string" || (!mentions && !urls.has(pr.url))) continue;
+      const index = linked.findIndex(item => item.url === pr.url);
+      linked[index < 0 ? linked.length : index] = {
+        revision: pr.revision,
         title: String(pr.title ?? "Pull request").slice(0, 200),
         url: pr.url,
         state: String(pr.state ?? "Unknown"),
         files: Array.isArray(pr.files) ? pr.files.slice(0, 100).map((file: any) => ({ path: String(file.path ?? "").slice(0, 500), additions: Number(file.additions) || 0, deletions: Number(file.deletions) || 0 })) : [],
-      });
+      };
     }
     return { ...ticket, pullRequests: linked.slice(0, 20) };
   });
@@ -153,6 +154,7 @@ export async function githubPullRequests(repository: string, options: ProviderOp
       return {
         number: pr.number,
         url: pr.html_url,
+        revision: pr.head?.sha,
         state: pr.state === "closed" && pr.merged_at ? "MERGED" : String(pr.state ?? "UNKNOWN").toUpperCase(),
         title: redactSensitive(String(pr.title ?? "")).slice(0, 500),
         body: redactSensitive(String(pr.body ?? "")).slice(0, 20_000),

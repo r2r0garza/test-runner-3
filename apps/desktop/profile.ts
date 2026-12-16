@@ -9,6 +9,8 @@ import {
 } from "./config.ts";
 import { detectTools } from "./tools.ts";
 import { adoTickets, githubPullRequests, linkPullRequests, type Ticket } from "./integrations.ts";
+import { jobId, workspaces, type Workspace } from "./workspaces.ts";
+export type LiveTicket = Ticket & { jobId: string; workspace?: Workspace };
 export type Profile = "Demo" | "Live";
 export interface ProfileAPI {
   getProfile(): Promise<Profile>;
@@ -20,12 +22,19 @@ export interface ProfileAPI {
   savePreferences(prefs: Preferences): Promise<Preferences>;
   tools(): Promise<Record<string, boolean>>;
   openExternal(url: string): Promise<void>;
-  refresh(app: Application, prefs: Preferences): Promise<{ tickets: Ticket[]; pullRequests: unknown[] }>;
+  refresh(app: Application, prefs: Preferences): Promise<{ tickets: LiveTicket[]; pullRequests: unknown[] }>;
+  prepareWorkspace(id: string, repo?: string): Promise<Workspace>;
   setProfile(value: Profile): Promise<Profile>;
 }
 function profile(value: unknown): Profile {
   if (value !== "Demo" && value !== "Live") throw Error("Invalid profile");
   return value;
+}
+function savedApplication(settings: unknown) {
+  const saved = JSON.parse(String(settings));
+  if (!saved.ado && saved.organization && saved.project)
+    saved.ado = `https://dev.azure.com/${encodeURIComponent(saved.organization)}/${encodeURIComponent(saved.project)}`;
+  return application(saved);
 }
 export function openProfiles(path: string) {
   const db = new DatabaseSync(path);
@@ -41,6 +50,8 @@ export function openProfiles(path: string) {
     CREATE TABLE applications(profile TEXT NOT NULL, id TEXT NOT NULL, settings TEXT NOT NULL, PRIMARY KEY(profile,id));
     PRAGMA user_version=2; COMMIT;`);
     else if (version !== 2) throw Error("Unsupported Relay database version");
+    const spaces = workspaces(db);
+    const eligible = new Map<string, { app: Application; ticket: Ticket }>();
     const read = db.prepare("SELECT profile FROM preferences WHERE id=1");
     const save = db.prepare("UPDATE preferences SET profile=? WHERE id=1");
     return {
@@ -50,10 +61,23 @@ export function openProfiles(path: string) {
         if (action === "get" && !args.length)
           return profile(read.get()?.profile);
         if (action === "tools" && !args.length) return detectTools();
+        if (action === "prepareWorkspace" && (args.length === 1 || args.length === 2)) {
+          const [id, repo] = args;
+          const match = typeof id === "string" && eligible.get(id);
+          if (read.get()?.profile !== "Live" || !match || (repo !== undefined && typeof repo !== "string"))
+            throw Error("Refresh Live tickets before preparing a workspace.");
+          const row = db.prepare("SELECT settings FROM applications WHERE profile='Live' AND id=?").get(match.app.id);
+          if (!row || JSON.stringify(savedApplication(row.settings)) !== JSON.stringify(match.app))
+            throw Error("Application settings changed. Refresh before starting.");
+          const personal = db.prepare("SELECT personal FROM preferences WHERE id=1").get()?.personal;
+          const prefs = personal ? preferences(JSON.parse(String(personal))) : defaults;
+          return spaces.prepare(prefs.workspace, match.app, match.ticket, repo);
+        }
         if (action === "refresh" && args.length === 2) {
           if (read.get()?.profile !== "Live") throw Error("Live provider request required");
           const app = application(args[0]);
           const prefs = preferences(args[1]);
+          for (const [id, item] of eligible) if (item.app.id === app.id) eligible.delete(id);
           return Promise.all([
             adoTickets(app, prefs),
             (async () => {
@@ -64,7 +88,12 @@ export function openProfiles(path: string) {
             })(),
           ]).then(([tickets, pullRequests]) => {
             const linkedTickets = linkPullRequests(tickets, pullRequests.flat());
-            return { tickets: linkedTickets, pullRequests: pullRequests.flat() };
+            const live = linkedTickets.map(ticket => {
+              const id = jobId(app, ticket);
+              eligible.set(id, { app, ticket });
+              return { ...ticket, jobId: id, workspace: spaces.lookup(id) };
+            });
+            return { tickets: live, pullRequests: pullRequests.flat() };
           });
         }
         if (action === "config" && args.length === 1) {
@@ -77,12 +106,7 @@ export function openProfiles(path: string) {
             )
             .all(profile(args[0]));
           return {
-            apps: rows.map((row) => {
-              const saved = JSON.parse(String(row.settings));
-              if (!saved.ado && saved.organization && saved.project)
-                saved.ado = `https://dev.azure.com/${encodeURIComponent(saved.organization)}/${encodeURIComponent(saved.project)}`;
-              return application(saved);
-            }),
+            apps: rows.map((row) => savedApplication(row.settings)),
             prefs: personal
               ? preferences(JSON.parse(String(personal)))
               : defaults,
@@ -90,6 +114,7 @@ export function openProfiles(path: string) {
         }
         if (action === "application" && args.length === 2) {
           const a = application(args[1]);
+          if (args[0] === "Live") eligible.clear();
           db.prepare(
             "INSERT INTO applications VALUES(?,?,?) ON CONFLICT(profile,id) DO UPDATE SET settings=excluded.settings",
           ).run(profile(args[0]), a.id, JSON.stringify(a));
@@ -103,6 +128,7 @@ export function openProfiles(path: string) {
             .prepare("DELETE FROM applications WHERE profile='Live' AND id=?")
             .run(id);
           if (result.changes !== 1) throw Error("Application not found");
+          eligible.clear();
           return;
         }
         if (action === "preferences" && args.length === 1) {
@@ -115,6 +141,7 @@ export function openProfiles(path: string) {
         if (action !== "set" || args.length !== 1)
           throw Error("Invalid profile request");
         const value = profile(args[0]);
+        eligible.clear();
         if (save.run(value).changes !== 1) throw Error("Missing profile");
         return value;
       },

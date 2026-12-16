@@ -62,6 +62,7 @@ app
       "preferences",
       "tools",
       "refresh",
+      "prepareWorkspace",
     ])
       ipcMain.handle("profile:" + action, (event, ...args) =>
         store.request(

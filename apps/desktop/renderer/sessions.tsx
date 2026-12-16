@@ -15,7 +15,17 @@ import { adoUrl, type Preferences } from "../config";
 import type { Ticket as ProviderTicket } from "../integrations";
 import { RichText } from "./RichText";
 
-type Job = { ticket: Ticket; agent: number; repo: string; stage: number };
+type Job = {
+  ticket: Ticket;
+  agent: number;
+  repo: string;
+  stage: number;
+  preparing?: boolean;
+  error?: string;
+  workspace?: Ticket["workspace"];
+};
+const same = (a: Ticket, b: Ticket) =>
+  a === b || (!!a.jobId && a.jobId === b?.jobId);
 const running = (job: Job) => job.stage > 0 && job.stage < 7;
 export function useSessions(
   tickets: Ticket[],
@@ -23,19 +33,56 @@ export function useSessions(
   prefs: Preferences,
   canDispatch = true,
 ) {
-  const [jobs, setJobs] = useState<Job[]>([]),
+  const [history, setJobs] = useState<Job[]>([]),
     [enabled, setEnabled] = useState(false),
     [last, setLast] = useState(0);
+  const jobs = history.filter(
+    (j) => !j.ticket.jobId || tickets.some((t) => same(t, j.ticket)),
+  );
   const active = jobs.filter(running);
   const pending = tickets
     .filter(
       (t) =>
         (!prefs.scope || t.index % 3 !== 1) &&
-        !jobs.some((j) => j.ticket === t),
+        !t.workspace &&
+        !jobs.some((j) => same(j.ticket, t)),
     )
     .reverse();
   function update(job: Job) {
-    setJobs((old) => [job, ...old.filter((j) => j.ticket !== job.ticket)]);
+    setJobs((old) => [job, ...old.filter((j) => !same(j.ticket, job.ticket))]);
+  }
+  async function start(ticket: Ticket, agent: number, repo: string) {
+    if (!canDispatch) return;
+    const workspace =
+      jobs.find((j) => same(j.ticket, ticket))?.workspace ?? ticket.workspace;
+    const job: Job = {
+      ticket,
+      agent,
+      repo,
+      stage: 1,
+      preparing: !!ticket.jobId,
+      workspace,
+    };
+    update(job);
+    if (!ticket.jobId) return;
+    try {
+      const workspace = await window.relay.prepareWorkspace(ticket.jobId, repo);
+      setJobs((list) =>
+        list.map((j) =>
+          same(j.ticket, ticket) && j.preparing
+            ? { ...j, preparing: false, workspace }
+            : j,
+        ),
+      );
+    } catch (error) {
+      setJobs((list) =>
+        list.map((j) =>
+          same(j.ticket, ticket) && j.preparing
+            ? { ...j, preparing: false, stage: -1, error: String(error) }
+            : j,
+        ),
+      );
+    }
   }
   function poll() {
     setLast(Date.now());
@@ -46,23 +93,24 @@ export function useSessions(
     return () => clearInterval(timer);
   }, [enabled, prefs.minutes]);
   useEffect(() => {
-    if (!enabled || !canDispatch || !pending.length || active.length >= prefs.limit) return;
-    const next = pending
-      .slice(0, prefs.limit - active.length)
-      .map((ticket) => ({
-        ticket,
-        agent: prefs.agent,
-        repo: apps[ticket.app].defaultQA,
-        stage: 1,
-      }));
-    setJobs([...jobs, ...next]);
+    if (
+      !enabled ||
+      !canDispatch ||
+      !pending.length ||
+      active.length >= prefs.limit
+    )
+      return;
+    for (const ticket of pending.slice(0, prefs.limit - active.length))
+      void start(ticket, prefs.agent, apps[ticket.app].defaultQA);
   }, [enabled, canDispatch, jobs, tickets, apps, prefs]);
   useEffect(() => {
     if (!active.length) return;
     const timer = setInterval(
       () =>
         setJobs((list) =>
-          list.map((j) => (running(j) ? { ...j, stage: j.stage + 1 } : j)),
+          list.map((j) =>
+            running(j) && !j.preparing ? { ...j, stage: j.stage + 1 } : j,
+          ),
         ),
       2000,
     );
@@ -76,6 +124,8 @@ export function useSessions(
     last,
     poll,
     update,
+    start,
+    canDispatch,
     toggle: () => {
       if (!enabled) poll();
       setEnabled(!enabled);
@@ -116,9 +166,11 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
                 </span>
                 <span className="ml-auto text-primary">
                   {job
-                    ? job.stage === 7
-                      ? "Review draft"
-                      : "Stopped"
+                    ? job.error
+                      ? "Workspace failed"
+                      : job.stage === 7
+                        ? "Review draft"
+                        : "Stopped"
                     : agents[prefs.agent]}
                 </span>
               </Button>
@@ -182,7 +234,8 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
                 onClick={() => pick(j.ticket)}
               >
                 <span>
-                  #{j.ticket.id} · {agents[j.agent]} · {phases[j.stage]}
+                  #{j.ticket.id} · {agents[j.agent]} ·{" "}
+                  {j.preparing ? "Preparing workspace" : phases[j.stage]}
                 </span>
                 {j.ticket.title}
                 <progress
@@ -318,13 +371,13 @@ export function Studio({
 }: SessionProps & { tickets: Ticket[]; chosen: Ticket }) {
   const [error, setError] = useState(false);
   const t =
-    tickets.includes(chosen) || state.jobs.some((j) => j.ticket === chosen)
-      ? chosen
-      : tickets[0];
-  const job = state.jobs.find((j) => j.ticket === t),
+    tickets.find((x) => same(x, chosen)) ??
+    state.jobs.find((j) => same(j.ticket, chosen))?.ticket ??
+    tickets[0];
+  const job = state.jobs.find((j) => same(j.ticket, t)),
     stage = job?.stage ?? 0;
   const [agent, setAgent] = useState(job?.agent ?? prefs.agent),
-    [repo, setRepo] = useState(0);
+    [repo, setRepo] = useState<string>();
   const options = t && !tickets.includes(t) ? [t, ...tickets] : tickets;
   function guided(ticket: Ticket) {
     const app = apps[ticket.app],
@@ -332,7 +385,10 @@ export function Studio({
       url = ticket.env ? app.test : app.dev;
     const [area, action, result, description] = flows[ticket.index],
       busy = !!job && running(job);
-    const currentRepo = job?.repo ?? repos[repo] ?? repos[0];
+    const workspace = job?.workspace ?? ticket.workspace;
+    const currentRepo =
+      workspace?.repo ??
+      (busy ? job.repo : repo && repos.includes(repo) ? repo : app.defaultQA);
     return (
       <>
         <section className="box pad stack">
@@ -372,10 +428,10 @@ export function Studio({
             QA repository
             <Choice
               label="QA repository"
-              disabled={busy}
-              items={repos}
-              value={repo}
-              onChange={setRepo}
+              disabled={busy || !!workspace}
+              items={workspace ? [workspace.repo] : repos}
+              value={workspace ? 0 : repos.indexOf(currentRepo)}
+              onChange={(i) => setRepo(repos[i])}
             />
             <Choice
               label="Session agent"
@@ -385,22 +441,44 @@ export function Studio({
               onChange={setAgent}
             />
             <Button
+              disabled={!busy && (!state.canDispatch || job?.preparing)}
               onClick={() =>
-                state.update(
-                  busy
-                    ? { ...job, stage: -1 }
-                    : {
-                        ticket,
-                        stage: 1,
-                        agent,
-                        repo: repos[repo] ?? repos[0],
-                      },
-                )
+                busy
+                  ? state.update({ ...job, stage: -1 })
+                  : void state.start(ticket, agent, currentRepo)
               }
             >
-              {busy ? "Stop session" : "Start session"}
+              {busy
+                ? "Stop session"
+                : workspace
+                  ? "Resume session"
+                  : "Start session"}
             </Button>
           </div>
+          {job?.preparing && (
+            <p role="status">
+              {busy
+                ? "Preparing Git workspace…"
+                : "Session stopped. Finishing Git preparation to preserve the workspace…"}
+            </p>
+          )}
+          {job?.error && <p role="alert">{job.error}</p>}
+          {workspace && (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 break-all text-sm">
+              <dt>Branch</dt>
+              <dd>
+                <code>{workspace.branch}</code>
+              </dd>
+              <dt>Base commit</dt>
+              <dd>
+                <code>{workspace.base}</code>
+              </dd>
+              <dt>Directory</dt>
+              <dd>
+                <code>{workspace.directory}</code>
+              </dd>
+            </dl>
+          )}
         </section>
         <div className="studio">
           <section className="box">
@@ -409,7 +487,15 @@ export function Studio({
               {stage < 5 ? (
                 <>
                   <h2>{ticket.title}</h2>
-                  <p>{stage > 0 ? phases[stage] + "…" : description}</p>
+                  <p>
+                    {job?.preparing
+                      ? "Preparing workspace…"
+                      : stage > 0
+                        ? phases[stage] + "…"
+                        : ticket.jobId
+                          ? ""
+                          : description}
+                  </p>
                 </>
               ) : (
                 <>
@@ -424,42 +510,108 @@ export function Studio({
               )}
             </div>
             <div className="foot">
-              Simulated app, repository and ticket data
+              {ticket.jobId
+                ? "Live Git workspace · Simulated agent and browser"
+                : "Simulated app, repository and ticket data"}
             </div>
           </section>
           <section className="box pad stack content-start">
             <h2>Agent session</h2>
             <Panels
               items={{
-                Activity:
-                  stage > 0 ? (
-                    phases.slice(1, stage + 1).map((s) => <p key={s}>{s}</p>)
-                  ) : (
-                    <p>
-                      {stage
-                        ? "Stopped"
-                        : "Start a session to explore this ticket."}
-                    </p>
-                  ),
+                Activity: job?.preparing ? (
+                  <p>Waiting for Git workspace.</p>
+                ) : stage > 0 ? (
+                  phases.slice(1, stage + 1).map((s) => <p key={s}>{s}</p>)
+                ) : (
+                  <p>
+                    {stage
+                      ? "Stopped"
+                      : "Start a session to explore this ticket."}
+                  </p>
+                ),
                 Ticket: (
                   <>
                     <small>
                       {adoUrl(app)}/_workitems/edit/{ticket.id}
                     </small>
                     <h3>Description</h3>
-                    <p>{description}</p>
+                    {!ticket.jobId && <p>{description}</p>}
                     <p>Tags: {ticket.tags.join(", ") || "None"}</p>
-                    {(ticket as Ticket & Partial<ProviderTicket>).description && <RichText value={(ticket as Ticket & ProviderTicket).description} />}
-                    {(ticket as Ticket & Partial<ProviderTicket>).acceptanceCriteria && <><h3>Acceptance criteria</h3><RichText value={(ticket as Ticket & ProviderTicket).acceptanceCriteria} /></>}
-                    {(ticket as Ticket & Partial<ProviderTicket>).attachments?.map((attachment) => <p key={attachment.url}>Attachment: {attachment.name}</p>)}
-                    {(ticket as Ticket & Partial<ProviderTicket>).pullRequests?.map((pr) => <div key={pr.url}><p><Button variant="link" className="h-auto p-0" onClick={() => void window.relay.openExternal(pr.url)}>{pr.title}</Button> · {pr.state}</p>{pr.files?.length ? <small>Changed files: {pr.files.map((file) => file.path).join(", ")}</small> : null}</div>)}
+                    {(ticket as Ticket & Partial<ProviderTicket>)
+                      .description && (
+                      <RichText
+                        value={(ticket as Ticket & ProviderTicket).description}
+                      />
+                    )}
+                    {(ticket as Ticket & Partial<ProviderTicket>)
+                      .acceptanceCriteria && (
+                      <>
+                        <h3>Acceptance criteria</h3>
+                        <RichText
+                          value={
+                            (ticket as Ticket & ProviderTicket)
+                              .acceptanceCriteria
+                          }
+                        />
+                      </>
+                    )}
+                    {(
+                      ticket as Ticket & Partial<ProviderTicket>
+                    ).attachments?.map((attachment) => (
+                      <p key={attachment.url}>Attachment: {attachment.name}</p>
+                    ))}
+                    {(
+                      ticket as Ticket & Partial<ProviderTicket>
+                    ).pullRequests?.map((pr) => (
+                      <div key={pr.url}>
+                        <p>
+                          <Button
+                            variant="link"
+                            className="h-auto p-0"
+                            onClick={() =>
+                              void window.relay.openExternal(pr.url)
+                            }
+                          >
+                            {pr.title}
+                          </Button>{" "}
+                          · {pr.state}
+                        </p>
+                        {pr.files?.length ? (
+                          <small>
+                            Changed files:{" "}
+                            {pr.files.map((file) => file.path).join(", ")}
+                          </small>
+                        ) : null}
+                      </div>
+                    ))}
                   </>
                 ),
                 Repo: (
                   <>
                     <h3>QA working directory</h3>
-                    <code>/workspace/{currentRepo.split("/").pop()}</code>
                     <p>{currentRepo}</p>
+                    {workspace ? (
+                      <div className="stack break-all">
+                        <code>{workspace.directory}</code>
+                        <h3>Artifacts</h3>
+                        <code>{workspace.artifacts}</code>
+                        {workspace.sources.map((source) => (
+                          <div key={source.directory}>
+                            <h3>{source.repo} (read-only)</h3>
+                            <code>{source.revision}</code>
+                            <p>{source.directory}</p>
+                          </div>
+                        ))}
+                      </div>
+                    ) : ticket.jobId ? (
+                      <p>
+                        Starting a session creates a separate Git worktree.
+                        Stopping keeps your edits.
+                      </p>
+                    ) : (
+                      <code>/workspace/{currentRepo.split("/").pop()}</code>
+                    )}
                   </>
                 ),
                 Spec:

@@ -112,7 +112,7 @@ test("GitHub CLI paginates PR and changed-file requests with CLI authentication"
   const run = async (_command: string, args: string[]) => {
     calls.push(args);
     if (args[1] === "--paginate" && args[args.length - 1].includes("/pulls?"))
-      return JSON.stringify([[{ number: 7, html_url: "https://github.com/org/repo/pull/7", title: "Linked PR", body: "AB#7", state: "open" }], [{ number: 8, html_url: "https://github.com/org/repo/pull/8", title: "Another PR", body: "", state: "closed", merged_at: "2026-01-01" }]]);
+      return JSON.stringify([[{ number: 7, head: { sha: "a".repeat(40) }, html_url: "https://github.com/org/repo/pull/7", title: "Linked PR", body: "AB#7", state: "open" }], [{ number: 8, html_url: "https://github.com/org/repo/pull/8", title: "Another PR", body: "", state: "closed", merged_at: "2026-01-01" }]]);
     if (args[1] === "--paginate" && args[args.length - 1].includes("/pulls/7/files")) return JSON.stringify([[{ filename: "src/a.ts", additions: 2, deletions: 1 }]]);
     if (args[1] === "--paginate" && args[args.length - 1].includes("/pulls/8/files")) return JSON.stringify([[]]);
     throw Error("Unexpected GitHub CLI call");
@@ -120,6 +120,7 @@ test("GitHub CLI paginates PR and changed-file requests with CLI authentication"
   const result = await githubPullRequests("org/repo", { run });
   assert.equal(result.length, 2);
   assert.equal(result[1].state, "MERGED");
+  assert.equal(result[0].revision, "a".repeat(40));
   assert.equal(result[0].files[0].path, "src/a.ts");
   assert.equal(calls.length, 3);
   assert.ok(calls.every((args) => args.includes("--paginate") && args.includes("--slurp")));
