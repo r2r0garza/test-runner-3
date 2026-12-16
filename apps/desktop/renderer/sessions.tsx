@@ -11,7 +11,8 @@ import {
   type Application,
   type Ticket,
 } from "./demo";
-import { adoUrl, type Preferences } from "../config";
+import type { Session } from "../agents";
+import { models, adoUrl, type Preferences } from "../config";
 import type { Ticket as ProviderTicket } from "../integrations";
 import { RichText } from "./RichText";
 
@@ -21,6 +22,7 @@ type Job = {
   repo: string;
   stage: number;
   preparing?: boolean;
+  session?: Session;
   error?: string;
   workspace?: Ticket["workspace"];
 };
@@ -51,7 +53,12 @@ export function useSessions(
   function update(job: Job) {
     setJobs((old) => [job, ...old.filter((j) => !same(j.ticket, job.ticket))]);
   }
-  async function start(ticket: Ticket, agent: number, repo: string) {
+  async function start(
+    ticket: Ticket,
+    agent: number,
+    repo: string,
+    model = prefs.model,
+  ) {
     if (!canDispatch) return;
     const workspace =
       jobs.find((j) => same(j.ticket, ticket))?.workspace ?? ticket.workspace;
@@ -65,15 +72,34 @@ export function useSessions(
     };
     update(job);
     if (!ticket.jobId) return;
+    const id = ticket.jobId;
+    const timer = setInterval(async () => {
+      const session = await window.relay.activity(id).catch(() => undefined);
+      if (session?.status === "running")
+        setJobs((list) =>
+          list.map((j) =>
+            same(j.ticket, ticket) && running(j)
+              ? {
+                  ...j,
+                  session,
+                  workspace: session.workspace,
+                  preparing: !session.workspace,
+                }
+              : j,
+          ),
+        );
+    }, 600);
     try {
-      const workspace = await window.relay.prepareWorkspace(ticket.jobId, repo);
-      setJobs((list) =>
-        list.map((j) =>
-          same(j.ticket, ticket) && j.preparing
-            ? { ...j, preparing: false, workspace }
-            : j,
-        ),
-      );
+      const session = await window.relay.startAgent(id, repo, agent, model);
+      update({
+        ...job,
+        session,
+        workspace: session.workspace ?? workspace,
+        preparing: false,
+        stage: session.status === "review" ? 7 : -1,
+        error:
+          session.status === "failed" ? session.events.at(-1)?.text : undefined,
+      });
     } catch (error) {
       setJobs((list) =>
         list.map((j) =>
@@ -82,6 +108,8 @@ export function useSessions(
             : j,
         ),
       );
+    } finally {
+      clearInterval(timer);
     }
   }
   function poll() {
@@ -109,7 +137,7 @@ export function useSessions(
       () =>
         setJobs((list) =>
           list.map((j) =>
-            running(j) && !j.preparing ? { ...j, stage: j.stage + 1 } : j,
+            running(j) && !j.ticket.jobId ? { ...j, stage: j.stage + 1 } : j,
           ),
         ),
       2000,
@@ -167,7 +195,7 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
                 <span className="ml-auto text-primary">
                   {job
                     ? job.error
-                      ? "Workspace failed"
+                      ? "Session failed"
                       : job.stage === 7
                         ? "Review draft"
                         : "Stopped"
@@ -212,7 +240,7 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
           {last
             ? "Last poll " + new Date(last).toLocaleTimeString() + " · "
             : ""}
-          Simulated sessions · Pausing lets active sessions finish.
+          Pausing lets active sessions finish.
         </small>
       </section>
       <h2>
@@ -235,7 +263,11 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
               >
                 <span>
                   #{j.ticket.id} · {agents[j.agent]} ·{" "}
-                  {j.preparing ? "Preparing workspace" : phases[j.stage]}
+                  {j.preparing
+                    ? "Preparing workspace"
+                    : j.ticket.jobId
+                      ? "Agent running"
+                      : phases[j.stage]}
                 </span>
                 {j.ticket.title}
                 <progress
@@ -376,7 +408,25 @@ export function Studio({
     tickets[0];
   const job = state.jobs.find((j) => same(j.ticket, t)),
     stage = job?.stage ?? 0;
-  const [agent, setAgent] = useState(job?.agent ?? prefs.agent),
+  const [selection, setSelection] = useState<{
+    id: string;
+    agent: number;
+    model: string;
+  }>();
+  const [saved, setSaved] = useState<{ id: string; session: Session }>();
+  const id = t?.jobId;
+  useEffect(() => {
+    if (id && !job)
+      void window.relay
+        .activity(id)
+        .then((session) => {
+          if (session) setSaved({ id, session });
+        })
+        .catch(() => {});
+  }, [id, !!job]);
+  const session =
+    job?.session ?? (!job && saved?.id === id ? saved?.session : undefined);
+  const [demoAgent, setAgent] = useState(job?.agent ?? prefs.agent),
     [repo, setRepo] = useState<string>();
   const options = t && !tickets.includes(t) ? [t, ...tickets] : tickets;
   function guided(ticket: Ticket) {
@@ -385,6 +435,11 @@ export function Studio({
       url = ticket.env ? app.test : app.dev;
     const [area, action, result, description] = flows[ticket.index],
       busy = !!job && running(job);
+    const { agent, model } = id
+      ? selection?.id === id
+        ? selection
+        : prefs
+      : { agent: demoAgent, model: "" };
     const workspace = job?.workspace ?? ticket.workspace;
     const currentRepo =
       workspace?.repo ??
@@ -438,14 +493,34 @@ export function Studio({
               disabled={busy}
               value={busy ? job.agent : agent}
               items={agents}
-              onChange={setAgent}
+              onChange={(agent) =>
+                id
+                  ? setSelection({
+                      id,
+                      agent,
+                      model: agent === prefs.agent ? prefs.model : "",
+                    })
+                  : setAgent(agent)
+              }
             />
+            {id && !busy && (
+              <Choice
+                label="Session model"
+                items={models[agent].map((m) => m || "Provider default")}
+                value={models[agent].indexOf(model)}
+                onChange={(i) =>
+                  setSelection({ id, agent, model: models[agent][i] })
+                }
+              />
+            )}
             <Button
               disabled={!busy && (!state.canDispatch || job?.preparing)}
               onClick={() =>
                 busy
-                  ? state.update({ ...job, stage: -1 })
-                  : void state.start(ticket, agent, currentRepo)
+                  ? id
+                    ? void window.relay.cancelAgent(id)
+                    : state.update({ ...job, stage: -1 })
+                  : void state.start(ticket, agent, currentRepo, model)
               }
             >
               {busy
@@ -484,7 +559,16 @@ export function Studio({
           <section className="box">
             <div className="bg-muted p-3">{url}</div>
             <div className="viewport stack">
-              {stage < 5 ? (
+              {ticket.jobId ? (
+                <>
+                  <h2>{ticket.title}</h2>
+                  <p>
+                    {session?.status === "review"
+                      ? "Review changes · Tests not verified"
+                      : session?.status}
+                  </p>
+                </>
+              ) : stage < 5 ? (
                 <>
                   <h2>{ticket.title}</h2>
                   <p>
@@ -511,7 +595,7 @@ export function Studio({
             </div>
             <div className="foot">
               {ticket.jobId
-                ? "Live Git workspace · Simulated agent and browser"
+                ? "Live Git workspace · Browser unavailable"
                 : "Simulated app, repository and ticket data"}
             </div>
           </section>
@@ -519,7 +603,15 @@ export function Studio({
             <h2>Agent session</h2>
             <Panels
               items={{
-                Activity: job?.preparing ? (
+                Activity: session ? (
+                  <ol className="stack break-words whitespace-pre-wrap">
+                    {session.events.map(({ kind, text }, i) => (
+                      <li key={i}>
+                        <strong>{kind}</strong> {text}
+                      </li>
+                    ))}
+                  </ol>
+                ) : job?.preparing ? (
                   <p>Waiting for Git workspace.</p>
                 ) : stage > 0 ? (
                   phases.slice(1, stage + 1).map((s) => <p key={s}>{s}</p>)
@@ -614,20 +706,28 @@ export function Studio({
                     )}
                   </>
                 ),
-                Spec:
-                  stage === 7 ? (
-                    <Draft
-                      url={url}
-                      title={ticket.title}
-                      id={ticket.id}
-                      action={action}
-                      result={result}
-                    />
-                  ) : (
-                    <p>
-                      Locators and a Playwright draft appear after exploration.
-                    </p>
-                  ),
+                Spec: ticket.jobId ? (
+                  <>
+                    <h3>Changed files</h3>
+                    {session?.files.length ? (
+                      session.files.map((f) => <p key={f}>{f}</p>)
+                    ) : (
+                      <p>No changes recorded.</p>
+                    )}
+                  </>
+                ) : stage === 7 ? (
+                  <Draft
+                    url={url}
+                    title={ticket.title}
+                    id={ticket.id}
+                    action={action}
+                    result={result}
+                  />
+                ) : (
+                  <p>
+                    Locators and a Playwright draft appear after exploration.
+                  </p>
+                ),
               }}
             />
           </section>

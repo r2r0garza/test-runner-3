@@ -1,6 +1,9 @@
 import { contextBridge, ipcRenderer } from "electron";
 import type { ProfileAPI } from "./profile";
 contextBridge.exposeInMainWorld("relay", {
+  startAgent: (...args) => ipcRenderer.invoke('profile:startAgent',...args),
+  activity: (...args) => ipcRenderer.invoke('profile:activity',...args),
+  cancelAgent: (...args) => ipcRenderer.invoke('profile:cancelAgent',...args),
   getProfile: (...args) => ipcRenderer.invoke("profile:get", ...args),
   setProfile: (...args) => ipcRenderer.invoke("profile:set", ...args),
   getConfig: (...args) => ipcRenderer.invoke("profile:config", ...args),

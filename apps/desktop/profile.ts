@@ -7,12 +7,16 @@ import {
   parseAdoUrl,
   type Preferences,
 } from "./config.ts";
+import { agents, type Session } from "./agents.ts";
 import { detectTools } from "./tools.ts";
 import { adoTickets, githubPullRequests, linkPullRequests, type Ticket } from "./integrations.ts";
 import { jobId, workspaces, type Workspace } from "./workspaces.ts";
 export type LiveTicket = Ticket & { jobId: string; workspace?: Workspace };
 export type Profile = "Demo" | "Live";
 export interface ProfileAPI {
+  startAgent(id:string,repo:string,agent:number,model:string):Promise<Session>;
+  activity(id:string):Promise<Session|undefined>;
+  cancelAgent(id:string):Promise<void>;
   getProfile(): Promise<Profile>;
   getConfig(
     profile: Profile,
@@ -51,17 +55,21 @@ export function openProfiles(path: string) {
     PRAGMA user_version=2; COMMIT;`);
     else if (version !== 2) throw Error("Unsupported Relay database version");
     const spaces = workspaces(db);
+    const runner = agents(db);
     const eligible = new Map<string, { app: Application; ticket: Ticket }>();
     const read = db.prepare("SELECT profile FROM preferences WHERE id=1");
     const save = db.prepare("UPDATE preferences SET profile=? WHERE id=1");
     return {
-      close: () => db.close(),
+      stop: runner.stop,
+      close: () => {runner.stop();db.close()},
       request(trusted: boolean, action: string, args: unknown[]) {
         if (!trusted) throw Error("Untrusted sender");
         if (action === "get" && !args.length)
           return profile(read.get()?.profile);
         if (action === "tools" && !args.length) return detectTools();
-        if (action === "prepareWorkspace" && (args.length === 1 || args.length === 2)) {
+        if ((action === 'activity' || action === 'cancelAgent') && args.length===1 && typeof args[0]==='string' && read.get()?.profile==='Live')
+          return action==='activity'?runner.read(args[0]):runner.cancel(args[0]);
+        if ((action === 'startAgent' && args.length===4) || (action === "prepareWorkspace" && (args.length === 1 || args.length === 2))) {
           const [id, repo] = args;
           const match = typeof id === "string" && eligible.get(id);
           if (read.get()?.profile !== "Live" || !match || (repo !== undefined && typeof repo !== "string"))
@@ -71,7 +79,10 @@ export function openProfiles(path: string) {
             throw Error("Application settings changed. Refresh before starting.");
           const personal = db.prepare("SELECT personal FROM preferences WHERE id=1").get()?.personal;
           const prefs = personal ? preferences(JSON.parse(String(personal))) : defaults;
-          return spaces.prepare(prefs.workspace, match.app, match.ticket, repo);
+          const prepare=()=>spaces.prepare(prefs.workspace, match.app, match.ticket, repo);
+          if(action==='prepareWorkspace')return prepare();
+          const {agent,model}=preferences({...prefs,agent:args[2],model:args[3]});
+          return runner.start(String(id),agent,model,match.ticket,prepare,prefs.limit);
         }
         if (action === "refresh" && args.length === 2) {
           if (read.get()?.profile !== "Live") throw Error("Live provider request required");
@@ -141,6 +152,7 @@ export function openProfiles(path: string) {
         if (action !== "set" || args.length !== 1)
           throw Error("Invalid profile request");
         const value = profile(args[0]);
+        runner.stop();
         eligible.clear();
         if (save.run(value).changes !== 1) throw Error("Missing profile");
         return value;

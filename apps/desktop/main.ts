@@ -41,6 +41,10 @@ app
   .then(() => {
     const store = openProfiles(join(app.getPath("userData"), "relay.sqlite"));
     app.once("will-quit", store.close);
+    app.on('browser-window-created', (_, window) => {
+      window.on('closed', store.stop);
+      window.webContents.on('render-process-gone', store.stop);
+    });
     ipcMain.handle("external:open", (event, value) => {
       if (
         event.sender !== win?.webContents ||
@@ -63,6 +67,7 @@ app
       "tools",
       "refresh",
       "prepareWorkspace",
+      "startAgent", "activity", "cancelAgent",
     ])
       ipcMain.handle("profile:" + action, (event, ...args) =>
         store.request(

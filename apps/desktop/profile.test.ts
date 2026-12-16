@@ -51,6 +51,10 @@ test("IPC rejects untrusted, unknown and malformed requests without writing", ()
   assert.throws(() => request(true, "delete", []));
   assert.throws(() => request(true, "prepareWorkspace", ["unknown"]));
   assert.throws(() => request(false, "prepareWorkspace", ["unknown"]));
+  for (const action of ["startAgent", "activity", "cancelAgent"]) {
+    assert.throws(() => request(false, action, ["unknown"]));
+    assert.throws(() => request(true, action, ["unknown"]));
+  }
   assert.equal(request(true, "get", []), "Demo");
   db.close();
 });
