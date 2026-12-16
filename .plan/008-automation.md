@@ -1,6 +1,6 @@
 # 004 — Polling and parallel dispatch
 
-Requires [003](003-integrations.md). Run a local scheduler outside the renderer. Use a deterministic demo worker until real execution is available. Keep unattended live execution disabled until workspace, agent and permission checks pass.
+Requires [007](007-review-delivery.md). Run a local scheduler outside the renderer. Use a deterministic demo worker until real execution is available. Keep unattended live execution disabled until workspace, agent and permission checks pass.
 
 ## Scheduling contract
 

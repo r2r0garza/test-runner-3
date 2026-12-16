@@ -11,6 +11,8 @@ import {
   Settings,
 } from "lucide-react";
 import type { Profile, ProfileAPI } from "../profile";
+import { liveTicket } from "./live";
+import { RichText } from "./RichText";
 import { Button } from "@/components/ui/button";
 import { TableRow, TableCell as Cell } from "@/components/ui/table";
 import { Choice, Grid, Label, Modal, Panels } from "./shared";
@@ -109,7 +111,23 @@ function Workspace({
     [runs, setRuns] = useState(initialRuns),
     [chosen, choose] = useState(tickets[0]),
     [prefs, setPrefs] = useState(defaults),
-    [synced, setSynced] = useState(false);
+    [synced, setSynced] = useState(false),
+    [liveTickets, setLiveTickets] = useState<{ app: number; ticket: Ticket }[]>([]),
+    [syncError, setSyncError] = useState("");
+  async function refreshLive() {
+    if (!live || !apps.length) return;
+    setSyncError("Refreshing live providers…");
+    try {
+      const results = await Promise.all(apps.map((application) => window.relay.refresh(application, prefs)));
+      const counts = new Map<string, number>();
+      for (const result of results) for (const ticket of result.tickets) counts.set(String(ticket.id), (counts.get(String(ticket.id)) ?? 0) + 1);
+      setLiveTickets(results.flatMap((result, app) => result.tickets.filter((ticket) => counts.get(String(ticket.id)) === 1).map((ticket) => ({ app, ticket: liveTicket(ticket, app) }))));
+      setSyncError("");
+      setSynced(true);
+    } catch (error) {
+      setSyncError(error instanceof Error ? error.message : "Refresh failed.");
+    }
+  }
   useEffect(() => {
     window.relay
       .getConfig(profile)
@@ -117,13 +135,21 @@ function Workspace({
         const merged = new Map((live ? [] : samples).map((a) => [a.id, a]));
         for (const a of apps) merged.set(a.id, a);
         setApps([...merged.values()]);
+        if (live) setPage(apps.length ? 0 : 3);
         setPrefs(prefs);
         setLoading("");
       })
       .catch(() => setLoading("Cannot read settings. Restart Relay."));
   }, [profile, live]);
-  const visible = live ? [] : tickets.filter((t) => qualifies(t, apps[t.app])),
-    state = useSessions(visible, apps, prefs);
+  useEffect(() => {
+    if (!live || loading || !apps.length) return;
+    const timer = setTimeout(() => void refreshLive(), synced ? prefs.minutes * 60_000 : 0);
+    return () => clearTimeout(timer);
+  }, [live, loading, apps, prefs, synced]);
+  const visible = live
+    ? liveTickets.map(({ ticket }) => ticket)
+    : tickets.filter((t) => qualifies(t, apps[t.app])), 
+    state = useSessions(visible, apps, prefs, !live || !syncError);
   useEffect(() => {
     const next = Math.min(
       ...runs.map((r) => (r.status === "Running" && r.end ? r.end : Infinity)),
@@ -207,6 +233,9 @@ function Workspace({
               {a.states[t.env]} · {envs[t.env]} environment
             </p>
             <small>Tags: {t.tags.join(", ") || "None"}</small>
+            {(t as Ticket & Partial<import("../integrations").Ticket>).description && <RichText value={(t as Ticket & import("../integrations").Ticket).description} />}
+            {(t as Ticket & Partial<import("../integrations").Ticket>).acceptanceCriteria && <><h3>Acceptance criteria</h3><RichText value={(t as Ticket & import("../integrations").Ticket).acceptanceCriteria} /></>}
+            {(t as Ticket & Partial<import("../integrations").Ticket>).pullRequests?.map((pr) => <div key={pr.url}><p><Button variant="link" className="h-auto p-0" onClick={() => void window.relay.openExternal(pr.url)}>{pr.title}</Button> · {pr.state}</p>{pr.files?.length ? <small>Changed files: {pr.files.map((file) => file.path).join(", ")}</small> : null}</div>)}
             <code>
               {adoUrl(a)}/_workitems/edit/{t.id}
             </code>
@@ -417,12 +446,10 @@ function Workspace({
                 : "Team overview"}
           </h1>
           <div className="row gap-3">
-            {!page && (
+            {(!page || live) && (
               <>
-                <small role="status">
-                  Synced {synced ? "just now" : "2 min ago"}
-                </small>
-                <Button variant="outline" onClick={() => setSynced(true)}>
+                {live && <small role="status">{syncError ? `Refresh failed; ${liveTickets.length ? "showing stale results" : "no successful results yet"}` : synced ? "Synced" : "Waiting for first refresh"}</small>}
+                <Button variant="outline" disabled={!live || !apps.length} onClick={() => void refreshLive()}>
                   <RefreshCw />
                   Sync
                 </Button>
@@ -516,12 +543,8 @@ function Workspace({
             tickets={visible}
           />
         )}
-        {live && (
-          <p className="mt-3">
-            {!apps.length && "Add your first application. "}Configuration is
-            local. Live providers are not connected.
-          </p>
-        )}
+        {live && !apps.length && <p className="mt-3">Add your first application. Configuration is local.</p>}
+        {live && syncError && <p className="mt-3" role="alert">{syncError}</p>}
         {page === 3 && apps.length > 0 && (
           <section className="box mt-6">
             <Grid

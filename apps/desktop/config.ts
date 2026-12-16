@@ -21,8 +21,7 @@ export type Application = {
   name: string;
   dev: string;
   test: string;
-  organization: string;
-  project: string;
+  ado: string;
   owner: string;
   front: string;
   back: string;
@@ -33,8 +32,36 @@ export type Application = {
   match: string;
   fields: string[][];
 };
+export function parseAdoUrl(value: string) {
+  const input = value.trim();
+  if (!input || !URL.canParse(input)) throw Error("Enter the Azure DevOps project URL copied from your browser.");
+  const url = new URL(input);
+  if (url.protocol !== "https:" || url.username || url.password || url.search || url.hash)
+    throw Error("Azure DevOps project URL must use HTTPS without credentials, query or fragment.");
+  const segments = url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  let organization = "";
+  let project = "";
+  if (url.hostname.toLowerCase() === "dev.azure.com" && segments.length >= 2) {
+    [organization, project] = segments.length > 2 && segments[1].toLowerCase() === "defaultcollection" ? [segments[0], segments[2]] : [segments[0], segments[1]];
+  } else if (url.hostname.toLowerCase().endsWith(".visualstudio.com") && segments.length >= 1) {
+    organization = url.hostname.slice(0, -".visualstudio.com".length);
+    project = segments.length > 1 && segments[0].toLowerCase() === "defaultcollection" ? segments[1] : segments[0];
+  } else if (url.hostname.toLowerCase() === "dev.azure.com" && segments.length === 1) {
+    throw Error("Include the project in the Azure DevOps URL, for example https://dev.azure.com/org/project.");
+  } else {
+    throw Error("Use https://dev.azure.com/{organization}/{project} or https://{organization}.visualstudio.com/{project}.");
+  }
+  if (!organization || !project || /^_/.test(project))
+    throw Error("Use a project page URL, not an organization, repository, or settings URL.");
+  return { organization, project };
+}
 export function adoUrl(a: Application) {
-  return `https://dev.azure.com/${encodeURIComponent(a.organization)}/${encodeURIComponent(a.project)}`;
+  const { organization, project } = parseAdoUrl(a.ado);
+  const input = new URL(a.ado);
+  const root = input.hostname.toLowerCase() === "dev.azure.com"
+    ? `https://dev.azure.com/${encodeURIComponent(organization)}`
+    : `https://${input.hostname.toLowerCase()}`;
+  return `${root}/${encodeURIComponent(project)}`;
 }
 export const normalize = (s: string) => s.trim().toLowerCase();
 export function parseTags(text: string) {
@@ -60,8 +87,7 @@ export function application(input: unknown): Application {
     name,
     dev,
     test,
-    organization,
-    project,
+    ado,
     owner,
     front,
     back,
@@ -79,8 +105,7 @@ export function application(input: unknown): Application {
       name,
       dev,
       test,
-      organization,
-      project,
+      ado,
       owner,
       front,
       back,
@@ -91,12 +116,7 @@ export function application(input: unknown): Application {
     name.length > 32
   )
     throw Error("Complete all application details.");
-  if (
-    [organization, project].some(
-      (s) => /[\\/?#]/.test(s) || /^\.{1,2}$/.test(s.trim()),
-    )
-  )
-    throw Error("Enter organization and project names, not URLs.");
+  parseAdoUrl(ado);
   const repos = qa.split("\n").map((s) => s.trim());
   if (![dev, test, front, back, ...repos].every(url))
     throw Error(
@@ -132,8 +152,7 @@ export function application(input: unknown): Application {
     name: name.trim(),
     dev,
     test,
-    organization: organization.trim(),
-    project: project.trim(),
+    ado,
     owner: owner.trim(),
     front,
     back,

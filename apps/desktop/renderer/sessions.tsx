@@ -12,6 +12,8 @@ import {
   type Ticket,
 } from "./demo";
 import { adoUrl, type Preferences } from "../config";
+import type { Ticket as ProviderTicket } from "../integrations";
+import { RichText } from "./RichText";
 
 type Job = { ticket: Ticket; agent: number; repo: string; stage: number };
 const running = (job: Job) => job.stage > 0 && job.stage < 7;
@@ -19,6 +21,7 @@ export function useSessions(
   tickets: Ticket[],
   apps: Application[],
   prefs: Preferences,
+  canDispatch = true,
 ) {
   const [jobs, setJobs] = useState<Job[]>([]),
     [enabled, setEnabled] = useState(false),
@@ -43,7 +46,7 @@ export function useSessions(
     return () => clearInterval(timer);
   }, [enabled, prefs.minutes]);
   useEffect(() => {
-    if (!enabled || !pending.length || active.length >= prefs.limit) return;
+    if (!enabled || !canDispatch || !pending.length || active.length >= prefs.limit) return;
     const next = pending
       .slice(0, prefs.limit - active.length)
       .map((ticket) => ({
@@ -53,7 +56,7 @@ export function useSessions(
         stage: 1,
       }));
     setJobs([...jobs, ...next]);
-  }, [enabled, jobs, tickets, apps, prefs]);
+  }, [enabled, canDispatch, jobs, tickets, apps, prefs]);
   useEffect(() => {
     if (!active.length) return;
     const timer = setInterval(
@@ -446,6 +449,10 @@ export function Studio({
                     <h3>Description</h3>
                     <p>{description}</p>
                     <p>Tags: {ticket.tags.join(", ") || "None"}</p>
+                    {(ticket as Ticket & Partial<ProviderTicket>).description && <RichText value={(ticket as Ticket & ProviderTicket).description} />}
+                    {(ticket as Ticket & Partial<ProviderTicket>).acceptanceCriteria && <><h3>Acceptance criteria</h3><RichText value={(ticket as Ticket & ProviderTicket).acceptanceCriteria} /></>}
+                    {(ticket as Ticket & Partial<ProviderTicket>).attachments?.map((attachment) => <p key={attachment.url}>Attachment: {attachment.name}</p>)}
+                    {(ticket as Ticket & Partial<ProviderTicket>).pullRequests?.map((pr) => <div key={pr.url}><p><Button variant="link" className="h-auto p-0" onClick={() => void window.relay.openExternal(pr.url)}>{pr.title}</Button> · {pr.state}</p>{pr.files?.length ? <small>Changed files: {pr.files.map((file) => file.path).join(", ")}</small> : null}</div>)}
                   </>
                 ),
                 Repo: (

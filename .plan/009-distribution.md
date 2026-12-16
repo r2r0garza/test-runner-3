@@ -1,6 +1,6 @@
 # 009 — Desktop distribution
 
-Requires [008](008-review-delivery.md). Produce a repeatable internal pilot build before publishing releases.
+Requires [008](008-automation.md). Produce a repeatable internal pilot build before publishing releases.
 
 ## Build
 

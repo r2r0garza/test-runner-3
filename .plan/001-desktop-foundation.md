@@ -4,7 +4,7 @@ Start here. Keep [the HTML prototype](../index.html) intact as the visual and in
 
 ## Roadmap
 
-After the shell, build [configuration](002-configuration.md), [integrations](003-integrations.md), [automation](004-automation.md), [workspaces](005-workspaces.md), [CLI agents](006-agent-orchestration.md), [Agent Studio](007-agent-studio.md), [review and delivery](008-review-delivery.md), then [distribution](009-distribution.md). Each phase should leave the app runnable. Record verification and unresolved issues in the relevant plan before moving on.
+After the shell, build [configuration](002-configuration.md), [integrations](003-integrations.md), [workspaces](004-workspaces.md), [CLI agents](005-agent-orchestration.md), [Agent Studio](006-agent-studio.md), [review and delivery](007-review-delivery.md), [automation](008-automation.md), then [distribution](009-distribution.md). Each phase should leave the app runnable. Record verification and unresolved issues in the relevant plan before moving on.
 
 ## Frontend requirement for all phases
 

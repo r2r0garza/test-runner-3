@@ -335,6 +335,61 @@ tbody tr {
   font-size: 13px;
   min-width: 45px;
 }
+.ticket-title-tooltip {
+  position: relative;
+  display: block;
+  min-width: 0;
+  flex: 1;
+}
+.ticket-title-tooltip:focus-visible {
+  outline: 2px solid var(--color-ring);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+.ticket-title-popover {
+  position: fixed;
+  z-index: 1000;
+  display: block;
+  width: max-content;
+  max-width: min(420px, 70vw);
+  padding: 9px 12px;
+  border: 1px solid #ffffff24;
+  border-radius: 7px;
+  background: #202239;
+  color: white;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.4;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  box-shadow: 0 6px 20px #16182b40;
+  pointer-events: none;
+}
+.rich-text {
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+.rich-text p {
+  margin: 0 0 0.75em;
+}
+.rich-text ul,
+.rich-text ol {
+  margin: 0.5em 0 0.75em;
+  padding-left: 1.5em;
+}
+.rich-text ul {
+  list-style: disc;
+}
+.rich-text ol {
+  list-style: decimal;
+}
+.rich-text li + li {
+  margin-top: 0.35em;
+}
+.rich-text b,
+.rich-text strong {
+  font-weight: 650;
+}
 .pill {
   display: inline-flex;
   align-items: center;

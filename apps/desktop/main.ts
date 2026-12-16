@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, dialog } from "electron";
+import { app, BrowserWindow, ipcMain, dialog, shell } from "electron";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openProfiles } from "./profile";
@@ -41,6 +41,18 @@ app
   .then(() => {
     const store = openProfiles(join(app.getPath("userData"), "relay.sqlite"));
     app.once("will-quit", store.close);
+    ipcMain.handle("external:open", (event, value) => {
+      if (
+        event.sender !== win?.webContents ||
+        event.senderFrame !== event.sender.mainFrame ||
+        event.senderFrame.url !== url ||
+        typeof value !== "string"
+      ) throw Error("Untrusted external URL request");
+      const target = new URL(value);
+      if (target.protocol !== "https:" || target.hostname !== "github.com" || target.username || target.password)
+        throw Error("Only GitHub pull request links can be opened externally.");
+      return shell.openExternal(target.href);
+    });
     for (const action of [
       "get",
       "set",
@@ -49,6 +61,7 @@ app
       "deleteLiveApplication",
       "preferences",
       "tools",
+      "refresh",
     ])
       ipcMain.handle("profile:" + action, (event, ...args) =>
         store.request(

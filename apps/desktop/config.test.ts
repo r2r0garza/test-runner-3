@@ -4,10 +4,19 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { apps, tickets, qualifies } from "./renderer/demo.ts";
-import { defaults, parseTags } from "./config.ts";
+import { adoUrl, parseAdoUrl, defaults, parseTags } from "./config.ts";
 import { openProfiles } from "./profile.ts";
 import { detectTools } from "./tools.ts";
 
+test("ADO project URLs support modern, legacy and collection/project forms", () => {
+  assert.deepEqual(parseAdoUrl("https://dev.azure.com/r2r0garza/Larkspur"), { organization: "r2r0garza", project: "Larkspur" });
+  assert.deepEqual(parseAdoUrl("https://r2r0garza.visualstudio.com/Larkspur"), { organization: "r2r0garza", project: "Larkspur" });
+  assert.deepEqual(parseAdoUrl("https://dev.azure.com/r2r0garza/Larkspur/_boards/board"), { organization: "r2r0garza", project: "Larkspur" });
+  assert.deepEqual(parseAdoUrl("https://dev.azure.com/r2r0garza/DefaultCollection/Larkspur"), { organization: "r2r0garza", project: "Larkspur" });
+  assert.equal(adoUrl({ ...apps[0], ado: "https://r2r0garza.visualstudio.com/Larkspur/_boards/board" }), "https://r2r0garza.visualstudio.com/Larkspur");
+  for (const invalid of ["http://dev.azure.com/org/project", "https://user:pass@dev.azure.com/org/project", "https://dev.azure.com/org", "https://example.com/org/project", "https://dev.azure.com/org/project?token=x"])
+    assert.throws(() => parseAdoUrl(invalid));
+});
 test("Storefront uses exact tags, all conditions and restores untagged tickets", () => {
   const rules = { ...apps[0] };
   const ids = () =>

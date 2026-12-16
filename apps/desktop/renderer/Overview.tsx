@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { createPortal } from "react-dom";
 import { BookOpen, Bug, Play, Search, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -6,7 +8,30 @@ import { Art, Choice, Grid, Label } from "./shared";
 import { envs, priorities, type Application, type Ticket } from "./demo";
 export const initialFilters = { app: -1, env: -1, query: "", offset: 0 };
 type Filters = typeof initialFilters;
-export function Overview({
+function TicketTitle({ title }: { title: string }) {
+  const [tooltip, setTooltip] = useState<{ x: number; y: number }>();
+  function show(element: HTMLSpanElement) {
+    const rect = element.getBoundingClientRect();
+    setTooltip({ x: Math.max(8, Math.min(rect.left, window.innerWidth - 428)), y: rect.bottom + 6 });
+  }
+  return (
+    <span
+      className="ticket-title-tooltip"
+      tabIndex={0}
+      onMouseEnter={(event) => show(event.currentTarget)}
+      onMouseLeave={() => setTooltip(undefined)}
+      onFocus={(event) => show(event.currentTarget)}
+      onBlur={() => setTooltip(undefined)}
+    >
+      <span className="min-w-0 truncate">{title}</span>
+      {tooltip && createPortal(
+        <span role="tooltip" className="ticket-title-popover" style={{ left: tooltip.x, top: tooltip.y }}>{title}</span>,
+        document.body,
+      )}
+    </span>
+  );
+}
+export function Overview({ 
   apps,
   tickets,
   filters,
@@ -121,7 +146,7 @@ export function Overview({
                   <Cell>
                     <Button
                       variant="ghost"
-                      className="ticket"
+                      className="ticket max-w-full min-w-0 overflow-hidden text-ellipsis whitespace-normal text-left"
                       onClick={(e) => {
                         e.stopPropagation();
                         detail(t);
@@ -132,8 +157,8 @@ export function Overview({
                       ) : (
                         <BookOpen color="#3685e5" />
                       )}
-                      <small>#{t.id}</small>
-                      {t.title}
+                      <small className="shrink-0">#{t.id}</small>
+                      <TicketTitle title={t.title} />
                     </Button>
                   </Cell>
                   <Cell>

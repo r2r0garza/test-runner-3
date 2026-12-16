@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { openProfiles } from "./profile.ts";
 test("a fresh database migrates once and remembers the selected profile after reopening", (t) => {
@@ -15,6 +16,30 @@ test("a fresh database migrates once and remembers the selected profile after re
   const reopened = openProfiles(path);
   assert.equal(reopened.request(true, "get", []), "Live");
   reopened.close();
+});
+test("legacy application records load as ADO project URLs", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "relay-"));
+  t.after(() => rmSync(dir, { recursive: true }));
+  const path = join(dir, "relay.sqlite");
+  let db = openProfiles(path);
+  const current = {
+    id: "old-app", team: "Team", name: "Old App", dev: "https://dev.example.com", test: "https://test.example.com",
+    ado: "https://dev.azure.com/org/project", owner: "Custom.QAOwner", front: "https://github.com/org/web",
+    back: "https://github.com/org/api", qa: "https://github.com/org/qa", defaultQA: "https://github.com/org/qa",
+    tags: [], states: ["Ready", "UAT"], match: "any", fields: [],
+  };
+  db.request(true, "application", ["Live", current]);
+  db.close();
+  const raw = new DatabaseSync(path);
+  const legacy = { ...current, organization: "r2r0garza", project: "Larkspur" } as Record<string, unknown>;
+  delete legacy.ado;
+  raw.prepare("UPDATE applications SET settings=? WHERE id=?").run(JSON.stringify(legacy), "old-app");
+  raw.close();
+  db = openProfiles(path);
+  db.request(true, "set", ["Live"]);
+  const row = db.request(true, "config", ["Live"]) as { apps: { ado: string }[] };
+  assert.equal(row.apps[0].ado, "https://dev.azure.com/r2r0garza/Larkspur");
+  db.close();
 });
 test("IPC rejects untrusted, unknown and malformed requests without writing", () => {
   const db = openProfiles(":memory:");

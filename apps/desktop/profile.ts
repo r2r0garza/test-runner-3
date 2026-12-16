@@ -4,9 +4,11 @@ import {
   preferences,
   defaults,
   type Application,
+  parseAdoUrl,
   type Preferences,
 } from "./config.ts";
 import { detectTools } from "./tools.ts";
+import { adoTickets, githubPullRequests, linkPullRequests, type Ticket } from "./integrations.ts";
 export type Profile = "Demo" | "Live";
 export interface ProfileAPI {
   getProfile(): Promise<Profile>;
@@ -17,6 +19,8 @@ export interface ProfileAPI {
   deleteLiveApplication(id: string): Promise<void>;
   savePreferences(prefs: Preferences): Promise<Preferences>;
   tools(): Promise<Record<string, boolean>>;
+  openExternal(url: string): Promise<void>;
+  refresh(app: Application, prefs: Preferences): Promise<{ tickets: Ticket[]; pullRequests: unknown[] }>;
   setProfile(value: Profile): Promise<Profile>;
 }
 function profile(value: unknown): Profile {
@@ -46,6 +50,23 @@ export function openProfiles(path: string) {
         if (action === "get" && !args.length)
           return profile(read.get()?.profile);
         if (action === "tools" && !args.length) return detectTools();
+        if (action === "refresh" && args.length === 2) {
+          if (read.get()?.profile !== "Live") throw Error("Live provider request required");
+          const app = application(args[0]);
+          const prefs = preferences(args[1]);
+          return Promise.all([
+            adoTickets(app, prefs),
+            (async () => {
+              const repositories = [app.front, app.back, ...app.qa.split("\n")].map((repo) => repo.replace(/^https:\/\/github\.com\//, ""));
+              const invalid = repositories.find((repo) => !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo));
+              if (invalid) throw Error("GitHub repository must be a github.com owner/repository URL.");
+              return Promise.all(repositories.map((repo) => githubPullRequests(repo)));
+            })(),
+          ]).then(([tickets, pullRequests]) => {
+            const linkedTickets = linkPullRequests(tickets, pullRequests.flat());
+            return { tickets: linkedTickets, pullRequests: pullRequests.flat() };
+          });
+        }
         if (action === "config" && args.length === 1) {
           const personal = db
             .prepare("SELECT personal FROM preferences WHERE id=1")
@@ -56,9 +77,12 @@ export function openProfiles(path: string) {
             )
             .all(profile(args[0]));
           return {
-            apps: rows.map((row) =>
-              application(JSON.parse(String(row.settings))),
-            ),
+            apps: rows.map((row) => {
+              const saved = JSON.parse(String(row.settings));
+              if (!saved.ado && saved.organization && saved.project)
+                saved.ado = `https://dev.azure.com/${encodeURIComponent(saved.organization)}/${encodeURIComponent(saved.project)}`;
+              return application(saved);
+            }),
             prefs: personal
               ? preferences(JSON.parse(String(personal)))
               : defaults,

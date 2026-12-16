@@ -1,6 +1,6 @@
 # 006 — CLI agent orchestration
 
-Requires [005](005-workspaces.md). Use installed coding agents rather than building a reasoning loop.
+Requires [004](004-workspaces.md). Use installed coding agents rather than building a reasoning loop.
 
 ## Build
 

@@ -54,8 +54,7 @@ export function Configure({
     name: "Application name",
     dev: "Dev URL",
     test: "Test URL",
-    organization: "ADO organization",
-    project: "ADO project",
+    ado: "Azure DevOps project URL (copied from the project in your browser)",
     owner: "QA owner field",
     front: "Frontend · GitHub URL",
     back: "Backend · GitHub URL",
@@ -76,8 +75,7 @@ export function Configure({
               name: get("name"),
               dev: get("dev"),
               test: get("test"),
-              organization: get("organization"),
-              project: get("project"),
+              ado: get("ado"),
               owner: get("owner"),
               front: get("front"),
               back: get("back"),
@@ -101,7 +99,7 @@ export function Configure({
               required
               name={key}
               defaultValue={app?.[key as keyof typeof labels]}
-              type={label.includes("URL") ? "url" : "text"}
+              type={key === "ado" || label.includes("URL") ? "url" : "text"}
               maxLength={key === "name" ? 32 : undefined}
             />
           </label>

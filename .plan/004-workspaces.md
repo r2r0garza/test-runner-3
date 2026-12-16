@@ -1,6 +1,6 @@
 # 005 — Repository management
 
-Requires [004](004-automation.md). Give each ticket an isolated QA working directory without duplicating every clone.
+Requires [003](003-integrations.md). Give each ticket an isolated QA working directory without duplicating every clone.
 
 ## Build
 

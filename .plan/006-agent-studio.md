@@ -1,6 +1,6 @@
 # 007 — Agent Studio and Playwright
 
-Requires [006](006-agent-orchestration.md). Make the browser on screen the same session the agent controls.
+Requires [005](005-agent-orchestration.md). Make the browser on screen the same session the agent controls.
 
 ## Build
 

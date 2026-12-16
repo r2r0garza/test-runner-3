@@ -11,4 +11,6 @@ contextBridge.exposeInMainWorld("relay", {
   savePreferences: (...args) =>
     ipcRenderer.invoke("profile:preferences", ...args),
   tools: (...args) => ipcRenderer.invoke("profile:tools", ...args),
+  refresh: (...args) => ipcRenderer.invoke("profile:refresh", ...args),
+  openExternal: (...args) => ipcRenderer.invoke("external:open", ...args),
 } satisfies ProfileAPI);
