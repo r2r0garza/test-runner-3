@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as wait } from "node:timers/promises";
 import { agents, providers } from "./agents.ts";
+import {browserSession} from './studio.ts';
 import { executable } from "./tools.ts";
 import type { Ticket } from "./integrations.ts";
 const ticket = {
@@ -49,6 +50,107 @@ function fixture(t: TestContext) {
   return { root, db, workspace };
 }
 const skip = process.platform !== "darwin";
+test('fresh Codex thread receives the existing unpublished spec and can leave it unchanged', {skip}, async t => {
+  const {root,db,workspace}=fixture(t), work=workspace('qa');
+  execFileSync('git',['init','-q'],{cwd:work.directory});
+  work.base='HEAD';
+  writeFileSync(join(work.directory,'notes-producer.spec.ts'),'prior draft');
+  writeFileSync(join(root,'codex'),`#!/bin/sh
+if [ "$1" = --help ]; then echo exec; exit; fi
+if [ "$2" = --help ]; then echo 'resume --json'; exit; fi
+cat > ../prompt
+case "$*" in *'resume stale'*) echo 'Error: thread/resume: incompatible thread' >&2; exit 1;; esac
+echo '{"type":"turn.completed"}'
+`,{mode:0o755});
+  const runner=agents(db,root);
+  db.prepare('INSERT INTO agent_threads VALUES(?,?,?)').run('notes','codex','stale');
+  const result=await runner.start('notes',2,'',ticket,async()=>work,1);
+  assert.equal(result.status,'review');
+  assert.deepEqual(result.files,['notes-producer.spec.ts']);
+  const context=readFileSync(join(root,'prompt'),'utf8');
+  assert.match(context,/avoid duplicate specs.*notes-producer\.spec\.ts/);
+  assert.doesNotMatch(context,/prior draft|\.env/);
+  assert.equal(readFileSync(join(work.directory,'notes-producer.spec.ts'),'utf8'),'prior draft');
+});
+test('Codex recovers rejected resumes but not configuration, permission or mid-turn failures', {skip}, async t => {
+  const {root,db,workspace}=fixture(t), work=workspace('qa');
+  writeFileSync(join(root,'codex'),`#!/bin/sh
+if [ "$1" = --help ]; then echo 'exec mcp'; exit; fi
+if [ "$2" = --help ]; then echo 'resume --json'; exit; fi
+cat >/dev/null
+case "$*" in
+  *'resume gone'*) echo 'Error: thread/resume: thread/resume failed: no rollout found for thread id gone (code -32600)' >&2; exit 1;;
+  *'resume stale'*) echo 'Error: thread/resume: thread/resume failed: incompatible thread' >&2; exit 1;;
+  *'resume denied'*) echo 'Error: thread/resume: permission denied' >&2; exit 1;;
+  *'resume active'*) echo '{"type":"turn.started"}'; echo 'Error: thread/resume: incompatible thread' >&2; exit 1;;
+  *'resume saved'*) echo 'Error: failed to load bootstrap configuration private-detail' >&2; exit 1;;
+esac
+echo '{"type":"thread.started","thread_id":"saved"}'
+echo draft >> notes.spec.ts
+echo '{"type":"turn.completed"}'
+`,{mode:0o755});
+  const runner=agents(db,root);
+  db.prepare('INSERT INTO agent_threads VALUES(?,?,?)').run('notes','codex','gone');
+  const run=()=>runner.start('notes',2,'',ticket,async()=>work,1,criteria=>browserSession({criteria,url:'https://relay.example/',sample:['Login','Submit','Done','Test']}));
+  const recovered=await run();
+  assert.equal(recovered.status,'review');
+  assert.match(JSON.stringify(recovered.events),/new conversation/);
+  const rejected=await run();
+  assert.equal(rejected.status,'failed');
+  assert.match(rejected.events.at(-1)!.text,/configuration/);
+  assert.doesNotMatch(JSON.stringify(rejected),/private-detail/);
+  for (const thread of ['stale','denied','active']) {
+    db.prepare('UPDATE agent_threads SET thread=? WHERE id=?').run(thread,'notes');
+    const result = await run();
+    assert.equal(result.status,thread==='stale'?'review':'failed');
+    assert.equal(result.events.some(e=>e.text.includes('new conversation')),thread==='stale');
+  }
+});
+test('resumed Codex scopes Relay approvals and keeps an unverified draft after a blocked snapshot', {skip}, async t => {
+  const {root,db,workspace}=fixture(t), work=workspace('qa');
+  writeFileSync(join(root,'codex'),`#!/bin/sh
+if [ "$1" = --help ]; then echo 'exec mcp'; exit; fi
+if [ "$2" = --help ]; then echo 'resume --json'; exit; fi
+cat >/dev/null
+printf '%s\\n' "$@" > ../args
+printf '%s\\n' '{"type":"thread.started","thread_id":"test-thread"}' '{"type":"item.completed","item":{"type":"mcp_tool_call","server":"relay","tool":"snapshot","status":"failed","error":{"message":"interactive approval unavailable"},"arguments":{"secret":"private-input"}}}' '{"type":"turn.completed"}'
+echo draft >> notes.spec.ts
+`,{mode:0o755});
+  const runner=agents(db,root);
+  const run=()=>runner.start('notes',2,'',ticket,async()=>work,1,criteria=>browserSession({criteria,url:'https://relay.example/',sample:['Login','Submit','Done','Test']}));
+  await run();
+  const result=await run();
+  const args=readFileSync(join(root,'args'),'utf8');
+  assert.match(args,/resume\ntest-thread/);
+  assert.match(args,/mcp_servers\.relay\.tools\.snapshot\.approval_mode="approve"/);
+  assert.match(args,/--sandbox\nworkspace-write/);
+  assert.doesNotMatch(args,/approval_policy|bypass/);
+  assert.equal(result.status,'review');
+  assert.match(result.events.at(-1)!.text,/verification is incomplete/);
+  assert.match(JSON.stringify(result.events),/snapshot: approval unavailable/);
+  assert.doesNotMatch(JSON.stringify(result.events),/private-input/);
+});
+test('manual login suspends the CLI until resume and passes variable names only', {skip,timeout:15000}, async t=>{
+  const {root,db,workspace}=fixture(t), work=workspace('qa');
+  writeFileSync(join(root,'claude'),`#!/bin/sh
+if [ "$1" = --help ]; then echo '-p --mcp-config'; exit; fi
+sleep .2
+cat > prompt.txt
+echo draft > login.spec.ts
+`,{mode:0o755});
+  let page:ReturnType<typeof browserSession>|undefined;
+  const runner=agents(db,root);
+  t.after(()=>runner.stop());
+  const run=runner.start('login',0,'',ticket,async()=>work,1,criteria=>page=browserSession({criteria,url:'https://relay.example/',sample:['Login','Submit','Done','Test']}),{username:'APP_USER',password:'APP_PASS'});
+  for(let i=0;i<100&&!runner.read('login')?.events.some(e=>e.text.startsWith('Paused'));i++)await wait(50);
+  assert.ok(page);
+  await wait(400);
+  assert.equal(runner.read('login')?.status,'running');
+  assert.equal(existsSync(join(work.directory,'prompt.txt')),false);
+  await page.call({op:'resume'});
+  assert.equal((await run).status,'review');
+  assert.match(readFileSync(join(work.directory,'prompt.txt'),'utf8'),/login helper.*process.env.APP_USER.*process.env.APP_PASS/);
+});
 test(
   "native CLI: parallel isolation, partial output, resume, auth, approvals, process tree and timeout",
   { skip },
@@ -208,6 +310,7 @@ for (const [agent, name] of providers.entries())
         ticket,
         async () => work,
         1,
+        criteria=>browserSession({url:'https://relay.example/sign-in',sample:['Sign in','Submit','Welcome','Login form'],criteria}),
       );
       t.diagnostic(JSON.stringify(result.events.slice(0, 3)));
       if (result.status === 'failed') {
@@ -222,6 +325,7 @@ for (const [agent, name] of providers.entries())
         }
         t.diagnostic(JSON.stringify([...new Set(result.events.map((e) => e.kind))]));
         t.diagnostic(result.events.at(-1)!.text);
+        assert.ok(result.actions?.some(a=>a.includes('Submit')), 'Expected an action on the shared sign-in page');
         const spec = result.files.find((f) => /\.spec\.ts$/.test(f));
         assert.ok(spec, "No Playwright spec created");
         assert.match(

@@ -5,9 +5,17 @@ import { resolve } from "node:path";
 const root = resolve("apps/desktop/renderer");
 export default defineConfig({
   main: {
+    define: {
+      "process.env.RELAY_BROWSER_CACHE": JSON.stringify(
+        process.env.PLAYWRIGHT_BROWSERS_PATH || "",
+      ),
+    },
     build: {
       rollupOptions: {
-        input: { index: resolve("apps/desktop/main.ts") },
+        input: {
+          index: resolve("apps/desktop/main.ts"),
+          browser: resolve("apps/desktop/browser.ts"),
+        },
         external: ["node:sqlite"],
       },
     },

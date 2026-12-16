@@ -474,7 +474,7 @@ function Workspace({
                 Settings
               </Button>
             ) : (
-              <span className="pill test">Simulated browser</span>
+              <span className="pill test">Local Chromium samples</span>
             )}
           </div>
         </div>

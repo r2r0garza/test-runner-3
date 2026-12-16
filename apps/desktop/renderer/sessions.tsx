@@ -1,3 +1,4 @@
+import { Browser, Freeform } from "./Browser";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -11,7 +12,7 @@ import {
   type Application,
   type Ticket,
 } from "./demo";
-import type { Session } from "../agents";
+import type { LoginHelper, Session } from "../agents";
 import { models, adoUrl, type Preferences } from "../config";
 import type { Ticket as ProviderTicket } from "../integrations";
 import { RichText } from "./RichText";
@@ -58,6 +59,7 @@ export function useSessions(
     agent: number,
     repo: string,
     model = prefs.model,
+    login?: LoginHelper,
   ) {
     if (!canDispatch) return;
     const workspace =
@@ -66,12 +68,33 @@ export function useSessions(
       ticket,
       agent,
       repo,
-      stage: 1,
+      stage: ticket.jobId ? 1 : 5,
       preparing: !!ticket.jobId,
       workspace,
     };
     update(job);
-    if (!ticket.jobId) return;
+    if (!ticket.jobId) {
+      try {
+        const actions = await window.relay.sample(ticket.id);
+        update({
+          ...job,
+          stage: 7,
+          session: {
+            status: "review",
+            actions,
+            files: [],
+            events: [{ kind: "Sample", text: "Exploration complete" }],
+          },
+        });
+      } catch (e) {
+        update({
+          ...job,
+          stage: -1,
+          error: String(e).includes("Browser closed") ? undefined : String(e),
+        });
+      }
+      return;
+    }
     const id = ticket.jobId;
     const timer = setInterval(async () => {
       const session = await window.relay.activity(id).catch(() => undefined);
@@ -90,7 +113,13 @@ export function useSessions(
         );
     }, 600);
     try {
-      const session = await window.relay.startAgent(id, repo, agent, model);
+      const session = await window.relay.startAgent(
+        id,
+        repo,
+        agent,
+        model,
+        login,
+      );
       update({
         ...job,
         session,
@@ -131,19 +160,6 @@ export function useSessions(
     for (const ticket of pending.slice(0, prefs.limit - active.length))
       void start(ticket, prefs.agent, apps[ticket.app].defaultQA);
   }, [enabled, canDispatch, jobs, tickets, apps, prefs]);
-  useEffect(() => {
-    if (!active.length) return;
-    const timer = setInterval(
-      () =>
-        setJobs((list) =>
-          list.map((j) =>
-            running(j) && !j.ticket.jobId ? { ...j, stage: j.stage + 1 } : j,
-          ),
-        ),
-      2000,
-    );
-    return () => clearInterval(timer);
-  }, [active.length]);
   return {
     active,
     jobs,
@@ -294,18 +310,20 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
 }
 function Draft({
   url,
-  action,
+  captured,
   result,
   title,
   id,
 }: {
   url: string;
-  action: string;
+  captured: string;
   result: string;
   title: string;
   id: number;
 }) {
-  const locator = `getByRole('button', { name: ${JSON.stringify(action)} })`;
+  const locator = captured
+    .replace(/^AC 1: page\./, "")
+    .replace(/\.click\(\)$/, "");
   const spec = `import { test, expect } from '@playwright/test'\n\ntest(${JSON.stringify(title)}, async ({ page }) => {\n  await page.goto(${JSON.stringify(url)})\n  await page.${locator}.click()\n  await expect(page.getByText(${JSON.stringify(result)})).toBeVisible()\n})`;
   return (
     <>
@@ -324,75 +342,6 @@ function Draft({
     </>
   );
 }
-function Freeform() {
-  const [address, setAddress] = useState("https://www.google.com"),
-    [site, setSite] = useState(address),
-    [error, setError] = useState(""),
-    [explored, setExplored] = useState(false);
-  function load(explore: boolean) {
-    try {
-      const url = new URL(
-        /^https?:\/\//i.test(address) ? address : "https://" + address,
-      );
-      if (!["http:", "https:"].includes(url.protocol)) throw Error();
-      setSite(url.href);
-      setError("");
-      setExplored(explore);
-    } catch {
-      setError("Enter a valid website address.");
-    }
-  }
-  return (
-    <div className="studio">
-      <section className="box">
-        <form
-          className="row bg-muted p-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            load(false);
-          }}
-        >
-          <Input
-            aria-label="Address"
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-          />
-          <Button variant="outline">Load</Button>
-        </form>
-        <div className="viewport stack">
-          <h2>{new URL(site).hostname}</h2>
-          <form
-            className="stack"
-            onSubmit={(e) => {
-              e.preventDefault();
-              setExplored(true);
-            }}
-          >
-            <Input aria-label="Search" placeholder="Search" />
-            <Button variant="outline">Search</Button>
-          </form>
-          {explored && <p>Search results</p>}
-        </div>
-      </section>
-      <section className="box pad stack content-start">
-        <h2>Agent session</h2>
-        <Button onClick={() => load(true)}>Start exploration</Button>
-        {error && <p role="alert">{error}</p>}
-        {explored ? (
-          <Draft
-            title="Search"
-            url={site}
-            action="Search"
-            result="Search results"
-            id={0}
-          />
-        ) : (
-          <p>Simulated browser. No websites are contacted.</p>
-        )}
-      </section>
-    </div>
-  );
-}
 export function Studio({
   state,
   prefs,
@@ -402,6 +351,7 @@ export function Studio({
   chosen,
 }: SessionProps & { tickets: Ticket[]; chosen: Ticket }) {
   const [error, setError] = useState(false);
+  const [login, setLogin] = useState<LoginHelper>();
   const t =
     tickets.find((x) => same(x, chosen)) ??
     state.jobs.find((j) => same(j.ticket, chosen))?.ticket ??
@@ -433,7 +383,7 @@ export function Studio({
     const app = apps[ticket.app],
       repos = app.qa.split("\n"),
       url = ticket.env ? app.test : app.dev;
-    const [area, action, result, description] = flows[ticket.index],
+    const [, , result, description] = flows[ticket.index],
       busy = !!job && running(job);
     const { agent, model } = id
       ? selection?.id === id
@@ -519,8 +469,10 @@ export function Studio({
                 busy
                   ? id
                     ? void window.relay.cancelAgent(id)
-                    : state.update({ ...job, stage: -1 })
-                  : void state.start(ticket, agent, currentRepo, model)
+                    : void window.relay.browser(String(ticket.id), {
+                        op: "stop",
+                      })
+                  : void state.start(ticket, agent, currentRepo, model, login)
               }
             >
               {busy
@@ -530,6 +482,49 @@ export function Studio({
                   : "Start session"}
             </Button>
           </div>
+          {id && !busy && (
+            <div className="stack">
+              <label className="row">
+                <input
+                  type="checkbox"
+                  checked={!!login}
+                  onChange={(e) =>
+                    setLogin(
+                      e.target.checked
+                        ? { username: "QA_USERNAME", password: "QA_PASSWORD" }
+                        : undefined,
+                    )
+                  }
+                />
+                Sign in first and request a login helper
+              </label>
+              {login && (
+                <>
+                  <p>
+                    Enter variable names only, never credentials. You sign in
+                    manually. The draft will reference these variables at test
+                    runtime.
+                  </p>
+                  <div className="row flex-wrap">
+                    {(["username", "password"] as const).map((key) => (
+                      <label key={key}>
+                        {key === "username"
+                          ? "Username variable"
+                          : "Password variable"}
+                        <Input
+                          autoComplete="off"
+                          value={login[key]}
+                          onChange={(e) =>
+                            setLogin({ ...login, [key]: e.target.value.trim() })
+                          }
+                        />
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           {job?.preparing && (
             <p role="status">
               {busy
@@ -556,49 +551,24 @@ export function Studio({
           )}
         </section>
         <div className="studio">
-          <section className="box">
-            <div className="bg-muted p-3">{url}</div>
-            <div className="viewport stack">
-              {ticket.jobId ? (
-                <>
-                  <h2>{ticket.title}</h2>
-                  <p>
-                    {session?.status === "review"
-                      ? "Review changes · Tests not verified"
-                      : session?.status}
-                  </p>
-                </>
-              ) : stage < 5 ? (
-                <>
-                  <h2>{ticket.title}</h2>
-                  <p>
-                    {job?.preparing
-                      ? "Preparing workspace…"
-                      : stage > 0
-                        ? phases[stage] + "…"
-                        : ticket.jobId
-                          ? ""
-                          : description}
-                  </p>
-                </>
-              ) : (
-                <>
-                  <h2>{area}</h2>
-                  <Button
-                    onClick={() => job && state.update({ ...job, stage: 7 })}
-                  >
-                    {action}
-                  </Button>
-                  {stage === 7 && <h3>{result}</h3>}
-                </>
-              )}
-            </div>
-            <div className="foot">
-              {ticket.jobId
-                ? "Live Git workspace · Browser unavailable"
-                : "Simulated app, repository and ticket data"}
-            </div>
-          </section>
+          <Browser key={id ?? ticket.id} id={id ?? String(ticket.id)}>
+            <section className="box self-start">
+              <div className="bg-muted p-3">{url}</div>
+              <div className="viewport stack">
+                <h2>{ticket.title}</h2>
+                <p>
+                  {busy
+                    ? "Opening Chromium…"
+                    : stage === 7
+                      ? "Review the draft in Spec. Tests have not been verified."
+                      : id
+                        ? "Start a session to open this environment."
+                        : description}
+                </p>
+                {stage === 7 && !id && <h3>{result}</h3>}
+              </div>
+            </section>
+          </Browser>
           <section className="box pad stack content-start">
             <h2>Agent session</h2>
             <Panels
@@ -708,6 +678,20 @@ export function Studio({
                 ),
                 Spec: ticket.jobId ? (
                   <>
+                    {session?.criteria?.map((text, i) => (
+                      <p key={i}>
+                        AC {i + 1}: {text}
+                      </p>
+                    ))}
+                    {session?.actions?.map((action, i) => (
+                      <code key={i}>{action}</code>
+                    ))}
+                    {session?.draft && (
+                      <>
+                        <h3>{session.draft.path}</h3>
+                        <pre>{session.draft.text}</pre>
+                      </>
+                    )}
                     <h3>Changed files</h3>
                     {session?.files.length ? (
                       session.files.map((f) => <p key={f}>{f}</p>)
@@ -715,12 +699,12 @@ export function Studio({
                       <p>No changes recorded.</p>
                     )}
                   </>
-                ) : stage === 7 ? (
+                ) : stage === 7 && session?.actions?.length ? (
                   <Draft
                     url={url}
                     title={ticket.title}
                     id={ticket.id}
-                    action={action}
+                    captured={session.actions[0]}
                     result={result}
                   />
                 ) : (

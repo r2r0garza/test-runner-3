@@ -1,6 +1,6 @@
 # 008 — Test execution, review and delivery
 
-Requires [006](006-agent-studio.md). Finish automated work with a reviewable draft, not an automatic push.
+Requires [006.5](006.5-qa-runtime.md). Finish automated work with a reviewable draft, not an automatic push.
 
 ## Build
 

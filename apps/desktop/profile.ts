@@ -1,3 +1,6 @@
+import {browserSession,type BrowserSession,type Frame,type Input,type Launch} from './studio.ts';
+import {tickets,flows,apps as samples} from './renderer/demo.ts';
+import {setTimeout as wait} from 'node:timers/promises';
 import { DatabaseSync } from "node:sqlite";
 import {
   application,
@@ -7,14 +10,17 @@ import {
   parseAdoUrl,
   type Preferences,
 } from "./config.ts";
-import { agents, type Session } from "./agents.ts";
+import { agents, type LoginHelper, type Session } from "./agents.ts";
 import { detectTools } from "./tools.ts";
 import { adoTickets, githubPullRequests, linkPullRequests, type Ticket } from "./integrations.ts";
 import { jobId, workspaces, type Workspace } from "./workspaces.ts";
 export type LiveTicket = Ticket & { jobId: string; workspace?: Workspace };
 export type Profile = "Demo" | "Live";
 export interface ProfileAPI {
-  startAgent(id:string,repo:string,agent:number,model:string):Promise<Session>;
+  browser(id:string,input:Input):Promise<Frame|undefined>;
+  explore(url:string):Promise<void>;
+  sample(id:number):Promise<string[]>;
+  startAgent(id:string,repo:string,agent:number,model:string,login?:LoginHelper):Promise<Session>;
   activity(id:string):Promise<Session|undefined>;
   cancelAgent(id:string):Promise<void>;
   getProfile(): Promise<Profile>;
@@ -56,20 +62,66 @@ export function openProfiles(path: string) {
     else if (version !== 2) throw Error("Unsupported Relay database version");
     const spaces = workspaces(db);
     const runner = agents(db);
+    const browsers=new Map<string,BrowserSession>();
+    function open(id:string,options:Launch){
+      const url=URL.parse(options.url);
+      if(!url||!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)throw Error('Enter an HTTP(S) address without credentials, query or fragment.');
+      browsers.get(id)?.close();
+      const session=browserSession({...options,url:url.href});
+      browsers.set(id,session);
+      const close=session.close;
+      session.close=()=>{if(browsers.get(id)===session)browsers.delete(id);close()};
+      return session;
+    }
+    function stop(){runner.stop();for(const b of browsers.values())b.close()}
     const eligible = new Map<string, { app: Application; ticket: Ticket }>();
     const read = db.prepare("SELECT profile FROM preferences WHERE id=1");
     const save = db.prepare("UPDATE preferences SET profile=? WHERE id=1");
     return {
-      stop: runner.stop,
-      close: () => {runner.stop();db.close()},
+      stop,
+      close: () => {stop();db.close()},
       request(trusted: boolean, action: string, args: unknown[]) {
         if (!trusted) throw Error("Untrusted sender");
         if (action === "get" && !args.length)
           return profile(read.get()?.profile);
         if (action === "tools" && !args.length) return detectTools();
+        if(action==='browser'&&args.length===2&&typeof args[0]==='string'){
+          const b=browsers.get(args[0]), input=args[1] as Input;
+          if(!b)return;
+          if(input?.op==='stop')return b.close();
+          if(!['frame','take','resume','key','text','point','wheel'].includes(input?.op))throw Error('Invalid browser input');
+          return b.call(input);
+        }
+        if(action==='explore'&&args.length===1&&typeof args[0]==='string'){
+          const b=open('free',{url:args[0],criteria:[]});
+          return b.call({op:'take'}).catch(e=>{b.close();throw e});
+        }
+        if(action==='sample'&&args.length===1&&read.get()?.profile==='Demo'){
+          const ticket=tickets.find(t=>t.id===args[0]);if(!ticket)throw Error('Unknown sample');
+          const base=samples[ticket.app];
+          const saved=db.prepare("SELECT settings FROM applications WHERE profile='Demo' AND id=?").get(base.id);
+          const app=saved?savedApplication(saved.settings):base;
+          const sample=flows[ticket.index];
+          const b=open(String(ticket.id),{url:ticket.env?app.test:app.dev,sample,criteria:[sample[3]]});
+          return (async()=>{
+            try{
+              await b.ready;
+              for(let i=0;i<8;){
+                await wait(1000);
+                if(await b.call({op:'paused'})) continue;
+                if(i===5) {
+                  try {await b.call({op:'click',role:'button',name:sample[1],criterion:1},true)}
+                  catch(e){if(await b.call({op:'paused'}))continue;throw e}
+                }
+                i++;
+              }
+              return b.actions;
+            }finally{b.close()}
+          })();
+        }
         if ((action === 'activity' || action === 'cancelAgent') && args.length===1 && typeof args[0]==='string' && read.get()?.profile==='Live')
           return action==='activity'?runner.read(args[0]):runner.cancel(args[0]);
-        if ((action === 'startAgent' && args.length===4) || (action === "prepareWorkspace" && (args.length === 1 || args.length === 2))) {
+        if ((action === 'startAgent' && (args.length===4 || args.length===5)) || (action === "prepareWorkspace" && (args.length === 1 || args.length === 2))) {
           const [id, repo] = args;
           const match = typeof id === "string" && eligible.get(id);
           if (read.get()?.profile !== "Live" || !match || (repo !== undefined && typeof repo !== "string"))
@@ -82,7 +134,7 @@ export function openProfiles(path: string) {
           const prepare=()=>spaces.prepare(prefs.workspace, match.app, match.ticket, repo);
           if(action==='prepareWorkspace')return prepare();
           const {agent,model}=preferences({...prefs,agent:args[2],model:args[3]});
-          return runner.start(String(id),agent,model,match.ticket,prepare,prefs.limit);
+          return runner.start(String(id),agent,model,match.ticket,prepare,prefs.limit,criteria=>open(String(id),{url:match.ticket.environment?match.app.test:match.app.dev,criteria}),args[4] as LoginHelper|undefined);
         }
         if (action === "refresh" && args.length === 2) {
           if (read.get()?.profile !== "Live") throw Error("Live provider request required");
@@ -152,7 +204,7 @@ export function openProfiles(path: string) {
         if (action !== "set" || args.length !== 1)
           throw Error("Invalid profile request");
         const value = profile(args[0]);
-        runner.stop();
+        stop();
         eligible.clear();
         if (save.run(value).changes !== 1) throw Error("Missing profile");
         return value;
