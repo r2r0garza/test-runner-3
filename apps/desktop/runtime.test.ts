@@ -134,17 +134,23 @@ test(
           const setup = await call({ ...run, op: "discover" });
           assert(!existsSync(join(directory, "node_modules")));
           assert.match(setup.message, /Discovered 2/);
-          const second = 'policy/tests/other.spec.ts';
-          writeFileSync(join(directory, second), `import {test,expect} from '@playwright/test';
+        }
+        {
+          const second = "policy/tests/other.spec.ts";
+          writeFileSync(
+            join(directory, second),
+            `import {test,expect} from '@playwright/test';
             import axe from 'axe-core';
+            import AxeBuilder from '@axe-core/playwright';
             test('checks accessibility', async ({page}) => {
               await page.setContent('<button></button>');
-              await page.addScriptTag({content: axe.source});
-              const violations = await page.evaluate(async () => (await window.axe.run()).violations);
+              expect(axe.source).toBeTruthy();
+              const {violations} = await new AxeBuilder({page}).analyze();
               expect(violations.some(v => v.id === 'button-name')).toBe(true);
-            });`);
-          const result = await call({...run, spec: second});
-          assert.equal(result.message, '1 passed, 0 failed, 0 skipped.');
+            });`,
+          );
+          const result = await call({ ...run, spec: second });
+          assert.equal(result.message, "1 passed, 0 failed, 0 skipped.");
         }
         return { call, run, directory, file, draft };
       }),
@@ -175,7 +181,7 @@ test(
     const other = join(directory, "policy/tests/other.spec.ts");
     writeFileSync(
       other,
-      `import {test,expect} from '@playwright/test';test('failure',()=>expect(process.env.LARKSPUR_PRODUCER_PASS).toBe('wrong'))`,
+      `import {test,expect} from '@playwright/test';test('AC2 failure',()=>expect(process.env.LARKSPUR_PRODUCER_PASS).toBe('wrong'))`,
     );
     const alternate = { ...run, spec: "policy/tests/other.spec.ts" };
     const failingAssertion = readFileSync(other, "utf8");
@@ -192,6 +198,23 @@ test(
     const failed = await call(alternate);
     assert.equal(failed.message, "0 passed, 1 failed, 0 skipped.");
     assert(!JSON.stringify(failed).includes("secret-"));
+    assert.deepEqual(qa.history(directory)[0].results[0].criteria, [2]);
+    const suite = { ...run, op: "suite" as const };
+    assert.match((await call(suite)).message, /1 failed/);
+    await assert.rejects(
+      call(suite, async () => qa.cancel(directory)),
+      /cancelled/,
+    );
+    db.close();
+    db = new DatabaseSync(path);
+    qa = qaRuntime(db, vault);
+    const history = qa.history(directory);
+    assert.deepEqual(
+      history.slice(0, 3).map((r) => r.status),
+      ["cancelled", "failed", "failed"],
+    );
+    assert(history.some((r) => r.status === "passed"));
+    assert(!JSON.stringify(history).includes("secret-"));
     writeFileSync(other, "export {}");
     assert.match((await call(alternate)).message, /No matching tests/);
     const configPath = join(directory, "policy/playwright.config.ts");

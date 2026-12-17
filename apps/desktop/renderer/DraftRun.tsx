@@ -3,6 +3,7 @@ import type { Account, AccountInput, QARequest, QAView } from "../runtime";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Choice } from "./shared";
+import { ReviewPanel } from "./ReviewPanel";
 
 export function TestAccounts({ id }: { id: string }) {
   const [env, setEnv] = useState(0),
@@ -184,11 +185,13 @@ export function DraftRun({
 }) {
   const [view, setView] = useState<QAView>(),
     [role, setRole] = useState(""),
-    [busy, setBusy] = useState(""),
+    [busy, setBusy] = useState("Checking draft…"),
     [error, setError] = useState("");
+  const [revision, refresh] = useState(0);
   async function send(input: QARequest) {
     setBusy(
       {
+        suite: "Running the selected suite…",
         inspect: "Checking draft…",
         approve: "Installing dependencies and discovering tests…",
         discover: "Discovering tests…",
@@ -211,6 +214,7 @@ export function DraftRun({
       if (input.op === "inspect") setView(undefined);
     } finally {
       setBusy("");
+      refresh((n) => n + 1);
     }
   }
   useEffect(() => {
@@ -224,126 +228,171 @@ export function DraftRun({
     role,
   };
   return (
-    <fieldset
-      disabled={!!busy}
-      className="stack min-w-0 break-words border-b pb-4"
-    >
-      <div className="row flex-wrap">
-        <h3>Draft in {environment}</h3>
-        <Button variant="outline" onClick={() => send({ op: "inspect" })}>
-          Refresh drafts
-        </Button>
-      </div>
-      <p className="break-all">{url}</p>
-      {view && (
-        <>
-          <Choice
-            label="Unpublished spec"
-            items={view.specs}
-            value={view.specs.indexOf(view.spec)}
-            onChange={(i) => send({ op: "inspect", spec: view.specs[i] })}
-          />
-          {view.config && (
-            <>
-              <p>
-                Playwright {view.version} · {view.project || "Default project"}{" "}
-                · {view.ready ? "Ready" : "Automatic setup"}
-              </p>
-              <details key={view.approval + view.ready}>
-                <summary className="cursor-pointer">Runtime details</summary>
-                <code className="break-all">{view.cwd}</code>
-                <div className="stack py-2 break-all">
-                  <p>Config: {view.config}</p>
-                  <p>
-                    {view.lock ||
-                      "No manifest. Use the pinned Relay runtime outside the checkout."}
-                  </p>
-                  <p>Install in {view.installDir}</p>
-                  {view.commands.map((line) => (
-                    <code key={line}>{line}</code>
-                  ))}
-                  <form
-                    className="stack"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      void send({
-                        op: "inspect",
-                        spec: view.spec,
-                        project: String(
-                          new FormData(e.currentTarget).get("project"),
-                        ),
-                      });
-                    }}
-                  >
-                    <label>
-                      Exact project name
-                      <Input
-                        list="qa-projects"
-                        name="project"
-                        defaultValue={view.project}
-                      />
-                    </label>
-                    <datalist id="qa-projects">
-                      {view.projects.map((name, i) => (
-                        <option key={i} value={name} />
-                      ))}
-                    </datalist>
-                    <Button variant="outline">Update preview</Button>
-                  </form>
-                  <p>
-                    Only approve trusted code. Discovery loads your config and
-                    draft. Running gives that code access to the selected
-                    account and can create data.
-                  </p>
-                  {view.ready && (
-                    <Button
-                      onClick={() => send({ ...selection, op: "approve" })}
+    <>
+      <fieldset
+        disabled={!!busy}
+        className="stack min-w-0 break-words border-b pb-4"
+      >
+        <div className="row flex-wrap">
+          <h3>Draft in {environment}</h3>
+          <Button variant="outline" onClick={() => send({ op: "inspect" })}>
+            Refresh drafts
+          </Button>
+        </div>
+        <p className="break-all">{url}</p>
+        {view && (
+          <>
+            <Choice
+              label="Spec or suite entry point"
+              items={view.specs}
+              value={view.specs.indexOf(view.spec)}
+              onChange={(i) => send({ op: "inspect", spec: view.specs[i] })}
+            />
+            {view.config && (
+              <>
+                <p>
+                  Playwright {view.version} ·{" "}
+                  {view.project || "Default project"} ·{" "}
+                  {view.ready ? "Ready" : "Automatic setup"}
+                </p>
+                <details key={view.approval + view.ready}>
+                  <summary className="cursor-pointer">Runtime details</summary>
+                  <code className="break-all">{view.cwd}</code>
+                  <div className="stack py-2 break-all">
+                    <p>Config: {view.config}</p>
+                    <p>
+                      {view.lock ||
+                        "No manifest. Use the pinned Relay runtime outside the checkout."}
+                    </p>
+                    <p>Install in {view.installDir}</p>
+                    {view.commands.map((line) => (
+                      <code key={line}>{line}</code>
+                    ))}
+                    <form
+                      className="stack"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void send({
+                          op: "inspect",
+                          spec: view.spec,
+                          project: String(
+                            new FormData(e.currentTarget).get("project"),
+                          ),
+                        });
+                      }}
                     >
-                      Reinstall and discover
-                    </Button>
-                  )}
+                      <label>
+                        Exact project name
+                        <Input
+                          list="qa-projects"
+                          name="project"
+                          defaultValue={view.project}
+                        />
+                      </label>
+                      <datalist id="qa-projects">
+                        {view.projects.map((name, i) => (
+                          <option key={i} value={name} />
+                        ))}
+                      </datalist>
+                      <Button variant="outline">Update preview</Button>
+                    </form>
+                    <p>
+                      Only approve trusted code. Discovery loads your config and
+                      draft. Running gives that code access to the selected
+                      account and can create data.
+                    </p>
+                    {view.ready && (
+                      <Button
+                        onClick={() => send({ ...selection, op: "approve" })}
+                      >
+                        Reinstall and discover
+                      </Button>
+                    )}
+                  </div>
+                </details>
+                {account && (
+                  <Choice
+                    label="Test account"
+                    items={view.accounts.map((a) => a.role)}
+                    value={view.accounts.indexOf(account)}
+                    onChange={(i) => setRole(view.accounts[i].role)}
+                  />
+                )}
+                {account && (
+                  <p>
+                    {account.file ? "Existing .env" : "Encrypted in Relay"} ·{" "}
+                    {account.shared
+                      ? "Shared default for Dev and Test"
+                      : `${environment} only`}
+                  </p>
+                )}
+                {!account && (
+                  <p>
+                    Running without a login. Add one in Applications → Test
+                    accounts if needed.
+                  </p>
+                )}
+                <div className="row flex-wrap">
+                  <Button
+                    variant="outline"
+                    onClick={() => send({ ...selection, op: "discover" })}
+                  >
+                    Discover tests
+                  </Button>
+                  <Button onClick={() => send({ ...selection, op: "run" })}>
+                    Run spec in {environment}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => send({ ...selection, op: "suite" })}
+                  >
+                    Run full project in {environment}
+                  </Button>
                 </div>
-              </details>
-              {account && (
-                <Choice
-                  label="Test account"
-                  items={view.accounts.map((a) => a.role)}
-                  value={view.accounts.indexOf(account)}
-                  onChange={(i) => setRole(view.accounts[i].role)}
-                />
-              )}
-              {account && (
-                <p>
-                  {account.file ? "Existing .env" : "Encrypted in Relay"} ·{" "}
-                  {account.shared
-                    ? "Shared default for Dev and Test"
-                    : `${environment} only`}
-                </p>
-              )}
-              {!account && (
-                <p>
-                  Running without a login. Add one in Applications → Test
-                  accounts if needed.
-                </p>
-              )}
-              <div className="row flex-wrap">
-                <Button
-                  variant="outline"
-                  onClick={() => send({ ...selection, op: "discover" })}
-                >
-                  Discover tests
-                </Button>
-                <Button onClick={() => send({ ...selection, op: "run" })}>
-                  Run draft in {environment}
-                </Button>
-              </div>
-            </>
-          )}
-        </>
+              </>
+            )}
+          </>
+        )}
+        <p
+          role="status"
+          className={error ? "text-destructive" : "bg-accent p-2"}
+        >
+          {busy || error || view?.message}
+        </p>
+      </fieldset>
+      {busy && (
+        <Button
+          variant="outline"
+          onClick={() =>
+            window.relay
+              .review(id, { op: "cancel" })
+              .catch((e) => setError(String(e)))
+          }
+        >
+          Cancel check
+        </Button>
       )}
-      <p role="status" className={error ? "text-destructive" : "bg-accent p-2"}>
-        {busy || error || view?.message}
-      </p>
-    </fieldset>
+      {!busy && (
+        <ReviewPanel
+          key={revision}
+          id={id}
+          rerun={async (spec, project) => {
+            const preview = await window.relay.qa(id, {
+              op: "inspect",
+              spec,
+              project,
+            });
+            if (!preview.config) throw Error(preview.message);
+            await send({
+              op: "run",
+              spec,
+              project,
+              role,
+              approval: preview.approval,
+            });
+          }}
+        />
+      )}
+    </>
   );
 }

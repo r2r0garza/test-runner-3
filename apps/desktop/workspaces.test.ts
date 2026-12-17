@@ -82,8 +82,16 @@ test("parallel jobs share one clone, preserve dirty work on reopen and fail clos
   assert.equal(read(qa), "engineer");
   db.close();
   db = new DatabaseSync(path);
-  const { prepare } = workspaces(db);
+  const { prepare, lookup } = workspaces(db);
   assert.deepEqual(await prepare(root, app, ticket), a);
+  const attemptId = `${jobId(app, ticket)}-dev-fixture`;
+  const fresh = await prepare(root, app, ticket, undefined, attemptId);
+  assert.equal(fresh.branch, `relay/${attemptId}`);
+  assert.notEqual(fresh.directory, a.directory);
+  assert.equal(read(fresh.directory), "original");
+  assert.equal(read(a.directory), "dirty");
+  assert.deepEqual(lookup(jobId(app, ticket)), a);
+  assert.deepEqual(await prepare(root, app, ticket, undefined, attemptId), fresh);
   const next = {
     ...ticket,
     fields: { "Microsoft.VSTS.Common.StateChangeDate": "2026-02-01" },

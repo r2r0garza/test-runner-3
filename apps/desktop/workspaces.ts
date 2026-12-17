@@ -33,7 +33,8 @@ export function jobId(app: Application, ticket: Ticket) {
   return `${app.id}-${ticket.id}-${hash(JSON.stringify([parseAdoUrl(app.ado), ticket.environment, ticket.fields["System.State"], readiness]))}`;
 }
 const exec = promisify(execFile);
-async function git(cwd: string, ...args: string[]) {
+export function git(cwd: string, ...args: string[]) { return indexedGit(cwd, undefined, ...args); }
+export async function indexedGit(cwd: string, index:string|undefined, ...args: string[]) {
   try {
     const { stdout } = await exec(
       "git",
@@ -50,6 +51,8 @@ async function git(cwd: string, ...args: string[]) {
         cwd,
         timeout: 180_000,
         env: {
+          GIT_INDEX_FILE:index,
+          GIT_LITERAL_PATHSPECS:'1',
           HOME: process.env.HOME,
           PATH: process.env.PATH,
           SystemRoot: process.env.SystemRoot,
@@ -170,6 +173,7 @@ export function workspaces(db: DatabaseSync) {
     app: Application,
     ticket: Ticket,
     override?: string,
+    id = jobId(app, ticket),
   ) {
     if (
       !ticket.fields["Microsoft.VSTS.Common.StateChangeDate"] &&
@@ -178,7 +182,6 @@ export function workspaces(db: DatabaseSync) {
       throw Error(
         "Missing readiness date. Refresh the Azure DevOps work item before starting.",
       );
-    const id = jobId(app, ticket);
     const path = folder.startsWith("~/")
       ? join(homedir(), folder.slice(2))
       : folder;

@@ -14,7 +14,43 @@ import { createRequire } from "node:module";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { parseEnv } from "node:util";
-import { unpublishedSpecs, type Workspace } from "./workspaces.ts";
+import { git, unpublishedSpecs, type Workspace } from "./workspaces.ts";
+import { snapshot } from "./review.ts";
+import { randomUUID } from "node:crypto";
+import { copyFileSync, constants } from "node:fs";
+
+export type Evidence = {
+  id: string;
+  ticket: number;
+  environment: string;
+  target: string;
+  branch: string;
+  head: string;
+  tree: string;
+  spec: string;
+  project: string;
+  started: number;
+  duration: number;
+  status:
+    | "running"
+    | "passed"
+    | "failed"
+    | "untested"
+    | "cancelled"
+    | "infrastructure";
+  results: { file: string; status: string; criteria: number[] }[];
+  traces: string[];
+};
+async function availableSpecs(work: Workspace) {
+  const tracked = (await git(work.directory, "ls-files", "-z"))
+    .split("\0")
+    .filter(
+      (f) =>
+        /\.(spec|test)\.[cm]?[jt]sx?$/i.test(f) &&
+        existsSync(join(work.directory, f)),
+    );
+  return [...new Set([...(await unpublishedSpecs(work)), ...tracked])];
+}
 
 export type Account = {
   role: string;
@@ -25,7 +61,7 @@ export type Account = {
 };
 export type AccountInput = Account & { login?: string; secret?: string };
 export type QARequest = {
-  op: "inspect" | "approve" | "discover" | "run";
+  op: "inspect" | "approve" | "discover" | "run" | "suite";
   spec?: string;
   approval?: string;
   role?: string;
@@ -33,7 +69,7 @@ export type QARequest = {
   project?: string;
 };
 const pin = "1.65.0";
-const axePin = "4.10.3";
+const axePackages = { "axe-core": "4.10.3", "@axe-core/playwright": "4.10.2" };
 const digest = (s: string) => createHash("sha256").update(s).digest("hex");
 function credentials(account: Account, work?: Workspace) {
   const { file, username, password } = account;
@@ -167,20 +203,15 @@ function resolveSuite(work: Workspace, spec: string, project: string) {
       read(path);
     }
   }
-  const install = !lock
-    ? [
-        "install",
-        "--prefix",
-        installDir,
-        "--no-save",
-        "--package-lock=false",
-        `@playwright/test@${pin}`,
-        `axe-core@${axePin}`,
-      ]
-    : manager === "npm"
-      ? ["ci"]
-      : ["install", "--frozen-lockfile", "--ignore-pnpmfile"];
-  install.push("--ignore-scripts");
+  // Keep fallback packages above the checkout so locked suite dependencies take precedence.
+  const managed = [
+    "install", "--prefix", dirname(root), "--no-save", "--package-lock=false", "--ignore-scripts",
+    lock ? `playwright-core@${pin}` : `@playwright/test@${pin}`,
+    ...Object.entries(axePackages).map(([name, version]) => `${name}@${version}`),
+  ];
+  const install = !lock ? managed : manager === "npm"
+    ? ["ci", "--ignore-scripts"]
+    : ["install", "--frozen-lockfile", "--ignore-pnpmfile", "--ignore-scripts"];
   const projectBlock = source.match(/\bprojects\s*:\s*\[([\s\S]*)/)?.[1] ?? "";
   const projects = [
     ...projectBlock.matchAll(/\bname\s*:\s*['"]([^'"]+)['"]/g),
@@ -188,7 +219,7 @@ function resolveSuite(work: Workspace, spec: string, project: string) {
   if (typeof project !== "string" || !/^[-\w .()]{0,100}$/.test(project))
     throw Error("Enter one exact Playwright project name.");
   const approval = digest(
-    JSON.stringify([files, install, project, work.repo, cwd]),
+    JSON.stringify([files, install, managed, project, work.repo, cwd]),
   );
   const modules = join(installDir, "node_modules");
   const args = [
@@ -205,6 +236,7 @@ function resolveSuite(work: Workspace, spec: string, project: string) {
   return {
     cwd,
     installDir,
+    managed,
     manager,
     install,
     config,
@@ -217,13 +249,14 @@ function resolveSuite(work: Workspace, spec: string, project: string) {
   };
 }
 
-// Only counts and project metadata cross the reporter pipe. Never persist test output or errors.
+// Never persist titles, output or errors. AC numbers refer to the ticket's ordered criteria.
 const reporter = `module.exports=class {
  onBegin(config,suite){this.tests=suite.allTests();this.hooks=!!(config.globalSetup||config.globalTeardown||config.webServer);this.projects=config.projects.map(p=>({name:p.name,browser:p.use.browserName||p.use.defaultBrowserType||'chromium'}))}
  onTestEnd(test,result){if(result.errors.some(e=>/Executable doesn't exist|browserType.launch:.*not found/.test(e.message)))this.missing=true}
  onError(error){this.error=true;if(process.argv.includes('--list'))console.error(error.stack||error.message)}
  onEnd(result){const counts={passed:0,failed:0,skipped:0};for(const t of this.tests||[]){const status=t.results.at(-1)?.status;if(status)counts[status==='passed'||status==='skipped'?status:'failed']++}
- require('node:fs').writeSync(3,JSON.stringify({counts,total:this.tests?.length,projects:this.projects,error:this.error,missing:this.missing,hooks:this.hooks}))}
+ const cases=(this.tests||[]).map(t=>{const r=t.results.at(-1);return [t.location.file,r?.status,[...t.title.matchAll(/\\bAC[ #:-]*(\\d+)\\b/gi)].map(m=>Number(m[1])),r?.attachments.find(a=>a.name==='trace')?.path]});
+ require('node:fs').writeFileSync(3,JSON.stringify({cases,counts,total:this.tests?.length,projects:this.projects,error:this.error,missing:this.missing,hooks:this.hooks}))}
 }`;
 function discoveryFailure(
   text: string,
@@ -304,7 +337,7 @@ async function invoke(
     });
     let report = "";
     child.stdio[3]?.on("data", (chunk) => {
-      if (report.length < 65536) report += chunk;
+      if (report.length < 4000000) report += chunk;
     });
     const stop = () => {
       if (child.pid)
@@ -450,23 +483,45 @@ export function qaRuntime(db: DatabaseSync, vault?: Vault) {
       throw e;
     }
   }
+  db.exec(`CREATE TABLE IF NOT EXISTS qa_runs(id TEXT PRIMARY KEY, directory TEXT, evidence TEXT);
+  UPDATE qa_runs SET evidence=json_set(evidence,'$.status','infrastructure') WHERE json_extract(evidence,'$.status')='running'`);
+  function history(dir: string): Evidence[] {
+    return db
+      .prepare(
+        "SELECT evidence FROM qa_runs WHERE directory=? ORDER BY rowid DESC",
+      )
+      .all(dir)
+      .map((row) => JSON.parse(String(row.evidence)));
+  }
   async function request(
     work: Workspace,
     scope: string,
     target: string,
     input: QARequest,
     recheck: () => Promise<void>,
+    ticket = 0,
+    environment = scope,
   ) {
-    if (!input || !["inspect", "approve", "discover", "run"].includes(input.op))
+    if (
+      !input ||
+      !["inspect", "approve", "discover", "run", "suite"].includes(input.op)
+    )
       throw Error("Invalid draft request.");
     const { op } = input;
     if (active.has(work.directory))
       throw Error("Wait for this worktree’s current check to finish.");
     const controller = new AbortController();
     active.set(work.directory, controller);
+    let record: Evidence | undefined;
+    const save = (r: Evidence) =>
+      db
+        .prepare(
+          "INSERT INTO qa_runs VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET evidence=excluded.evidence",
+        )
+        .run(r.id, work.directory, JSON.stringify(r));
     try {
       const refs = accounts(scope);
-      const specs = await unpublishedSpecs(work);
+      const specs = await availableSpecs(work);
       const spec = input.spec ?? specs[0];
       if (!spec || !specs.includes(spec))
         throw Error(
@@ -515,9 +570,9 @@ export function qaRuntime(db: DatabaseSync, vault?: Vault) {
       let cli = "";
       function version() {
         try {
-          if (!lock) {
-            const axe = join(modules, "axe-core", "package.json");
-            if (JSON.parse(readFileSync(axe, "utf8")).version !== axePin) return "";
+          for (const [name, expected] of Object.entries(axePackages)) {
+            const pkg = join(dirname(work.directory), 'node_modules', name, 'package.json');
+            if (JSON.parse(readFileSync(pkg, 'utf8')).version !== expected) return '';
           }
           const pkg = createRequire(config).resolve(
             "@playwright/test/package.json",
@@ -553,6 +608,7 @@ export function qaRuntime(db: DatabaseSync, vault?: Vault) {
           installed === saved.version;
       const commands = [
         `${manager} ${install.join(" ")}`,
+        ...(lock ? [`npm ${suite.managed.join(' ')}`] : []),
         "playwright install <project browser>",
         `playwright ${args.join(" ")} [--list]`,
       ];
@@ -580,16 +636,43 @@ export function qaRuntime(db: DatabaseSync, vault?: Vault) {
         );
       if (input.approval !== approval || input.spec !== spec)
         throw Error("Setup changed. Refresh drafts and review the setup.");
+      const executing = op === "run" || op === "suite";
+      if (op === "suite") args.pop();
+      if (executing) {
+        record = {
+          id: randomUUID(),
+          ticket,
+          environment,
+          target,
+          branch: work.branch,
+          head: work.base,
+          tree: "",
+          spec:
+            op === "suite"
+              ? "Suite: " + relative(work.directory, config)
+              : spec,
+          project,
+          started: Date.now(),
+          duration: 0,
+          status: "running",
+          results: [],
+          traces: [],
+        };
+        save(record);
+      }
       const setup = !ready || op === "approve";
       const signal = controller.signal;
       if (setup) {
-        if (lstatSync(modules, { throwIfNoEntry: false })?.isSymbolicLink())
+        const parent = dirname(work.directory);
+        if ([modules,join(parent,'node_modules')].some(dir=>lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()))
           throw Error("Unexpected node_modules link.");
         const { code } = await invoke(manager, install, installDir, signal);
         if (code !== 0)
           throw Error(
             `${manager} ${install[0]} ${code === null ? "was interrupted" : `failed (exit ${code})`}. Check ${lock ? "the frozen lockfile and " : ""}registry access in ${installDir}.`,
           );
+        if (lock && (await invoke('npm',suite.managed,parent,signal)).code !== 0)
+          throw Error('Unable to install Relay’s accessibility packages. Check npm registry access and retry.');
         installed = version();
         if (!installed)
           throw Error(
@@ -678,11 +761,13 @@ export function qaRuntime(db: DatabaseSync, vault?: Vault) {
           );
           ready = true;
         }
-        if (!list.total)
+        if (!list.total) {
+          if (record) record.status = "untested";
           return view(
             "No matching tests. Check project, testDir and testMatch.",
           );
-        if (op !== "run")
+        }
+        if (!record)
           return view(`Discovered ${list.total} tests. Not executed.`);
         const ref = refs.find((r) => r.role === input.role);
         if (!ref && input.role)
@@ -691,11 +776,15 @@ export function qaRuntime(db: DatabaseSync, vault?: Vault) {
           );
         await recheck();
         if (
-          !(await unpublishedSpecs(work)).includes(spec) ||
+          !(await availableSpecs(work)).includes(spec) ||
           realpathSync(draftPath) !== draftPath ||
           digest(readFileSync(draftPath, "utf8")) !== draft
         )
           throw Error("Draft changed. Refresh drafts.");
+        Object.assign(record, await snapshot(work));
+        save(record);
+        if (!ref && work.artifacts)
+          args[args.indexOf("--trace=off")] = "--trace=retain-on-failure";
         const result = await run(false, {
           ...(ref ? resolveLogin(ref, scope, work) : {}),
           BASE_URL: target,
@@ -708,17 +797,53 @@ export function qaRuntime(db: DatabaseSync, vault?: Vault) {
           throw Error(
             "Test selection changed or execution incomplete. Refresh drafts.",
           );
+        for (const [path, status, criteria, trace] of result.cases) {
+          const file = relative(work.directory, path);
+          if (
+            !specs.includes(file) ||
+            !Array.isArray(criteria) ||
+            !criteria.every(Number.isSafeInteger) ||
+            !["passed", "failed", "timedOut", "skipped"].includes(status)
+          )
+            throw Error("Unexpected test result. Check the selected suite.");
+          record.results.push({ file, status, criteria });
+          if (
+            trace &&
+            !ref &&
+            work.artifacts &&
+            realpathSync(trace).startsWith(realpathSync(temp) + "/") &&
+            lstatSync(trace).isFile()
+          ) {
+            const dest = join(
+              work.artifacts,
+              `${record.id}-${record.traces.length}.zip`,
+            );
+            copyFileSync(trace, dest, constants.COPYFILE_EXCL);
+            record.traces.push(dest);
+          }
+        }
+        record.status = failed ? "failed" : passed ? "passed" : "untested";
         return view(`${passed} passed, ${failed} failed, ${skipped} skipped.`);
       } finally {
         rmSync(temp, { recursive: true, force: true });
       }
     } finally {
       active.delete(work.directory);
+      if (record) {
+        record.duration = Date.now() - record.started;
+        if (controller.signal.aborted) record.status = "cancelled";
+        else if (record.status === "running") record.status = "infrastructure";
+        save(record);
+        if (record.status === "cancelled") throw Error("Run cancelled.");
+      }
     }
   }
   return {
     request,
+    history,
+    cancel: (dir: string) => active.get(dir)?.abort(),
     accounts,
+    resolveLogin,
     saveAccount,
     busy: (dir: string) => active.has(dir),
     stop: () => {

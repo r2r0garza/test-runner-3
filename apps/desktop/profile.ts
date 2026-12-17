@@ -2,6 +2,7 @@ import {browserSession,type BrowserSession,type Frame,type Input,type Launch} fr
 import {tickets,flows,apps as samples} from './renderer/demo.ts';
 import {setTimeout as wait} from 'node:timers/promises';
 import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
 import {
   application,
   preferences,
@@ -15,15 +16,19 @@ import { detectTools } from "./tools.ts";
 import { adoTickets, githubPullRequests, linkPullRequests, type Ticket } from "./integrations.ts";
 import { jobId, workspaces, type Workspace } from "./workspaces.ts";
 import { qaRuntime, type Account, type AccountInput, type QARequest, type QAView, type Vault } from './runtime.ts';
-export type LiveTicket = Ticket & { jobId: string; workspace?: Workspace };
+import {delivery,type Review,type ReviewRequest} from './delivery.ts';
+type Run = { jobId: string; workspace?: Workspace };
+export type LiveTicket = Ticket & Run & { attempts?: Run[] };
 export type Profile = "Demo" | "Live";
 export interface ProfileAPI {
   testAccounts(id:string,environment:number,account?:AccountInput):Promise<Account[]>;
   qa(id:string,input:QARequest):Promise<QAView>;
+  review(id:string,input:ReviewRequest):Promise<Review>;
   browser(id:string,input:Input):Promise<Frame|undefined>;
   explore(url:string):Promise<void>;
   sample(id:number):Promise<string[]>;
-  startAgent(id:string,repo:string,agent:number,model:string,login?:LoginHelper):Promise<Session>;
+  startAgent(id:string,repo:string,agent:number,model:string,login?:LoginHelper|string):Promise<Session>;
+  createDevAttempt(id: string): Promise<string>;
   activity(id:string):Promise<Session|undefined>;
   cancelAgent(id:string):Promise<void>;
   getProfile(): Promise<Profile>;
@@ -49,7 +54,7 @@ function savedApplication(settings: unknown) {
     saved.ado = `https://dev.azure.com/${encodeURIComponent(saved.organization)}/${encodeURIComponent(saved.project)}`;
   return application(saved);
 }
-export function openProfiles(path: string, vault?:Vault) {
+export function openProfiles(path: string, vault?:Vault, dev = false) {
   const db = new DatabaseSync(path);
   try {
     const version = db.prepare("PRAGMA user_version").get()?.user_version;
@@ -63,9 +68,13 @@ export function openProfiles(path: string, vault?:Vault) {
     CREATE TABLE applications(profile TEXT NOT NULL, id TEXT NOT NULL, settings TEXT NOT NULL, PRIMARY KEY(profile,id));
     PRAGMA user_version=2; COMMIT;`);
     else if (version !== 2) throw Error("Unsupported Relay database version");
+    if (dev) db.exec("CREATE TABLE IF NOT EXISTS dev_attempts(id TEXT PRIMARY KEY, base TEXT NOT NULL)");
+    const attemptBase = dev ? db.prepare("SELECT base FROM dev_attempts WHERE id=?") : undefined;
+    const attempts = dev ? db.prepare("SELECT id FROM dev_attempts WHERE base=? ORDER BY rowid") : undefined;
     const spaces = workspaces(db);
     const qa = qaRuntime(db,vault);
     const runner = agents(db);
+    const publish=delivery(db);
     const browsers=new Map<string,BrowserSession>();
     function open(id:string,options:Launch){
       const url=URL.parse(options.url);
@@ -132,38 +141,68 @@ export function openProfiles(path: string, vault?:Vault) {
         }
         if ((action === 'activity' || action === 'cancelAgent') && args.length===1 && typeof args[0]==='string' && read.get()?.profile==='Live')
           return action==='activity'?runner.read(args[0]):runner.cancel(args[0]);
-        if ((action==='qa' && args.length===2) || (action === 'startAgent' && (args.length===4 || args.length===5)) || (action === "prepareWorkspace" && (args.length === 1 || args.length === 2))) {
-          const id = args[0], repo = action==='qa' ? undefined : args[1];
-          const match = typeof id === "string" && eligible.get(id);
+        const createAttempt = dev && action === 'createDevAttempt' && args.length === 1;
+        const checking=action==='qa'||action==='review';
+        if (createAttempt || (checking && args.length===2) || (action === 'startAgent' && (args.length===4 || args.length===5)) || (action === "prepareWorkspace" && (args.length === 1 || args.length === 2))) {
+          const [id] = args, repo = checking ? undefined : args[1];
+          if (typeof id !== 'string') throw Error('Invalid run ID.');
+          const base = String(attemptBase?.get(id)?.base ?? id);
+          const match = eligible.get(base);
           if (read.get()?.profile !== "Live" || !match || (repo !== undefined && typeof repo !== "string"))
             throw Error("Refresh Live tickets before preparing a workspace.");
           const row = db.prepare("SELECT settings FROM applications WHERE profile='Live' AND id=?").get(match.app.id);
           if (!row || JSON.stringify(savedApplication(row.settings)) !== JSON.stringify(match.app))
             throw Error("Application settings changed. Refresh before starting.");
+          const work = spaces.lookup(id);
+          if (createAttempt) {
+            if (!work || runner.read(id)?.status === 'running')
+              throw Error('Stop the current session before starting fresh.');
+            const attempt = `${base}-dev-${randomUUID()}`;
+            db.prepare('INSERT INTO dev_attempts VALUES (?,?)').run(attempt, base);
+            return attempt;
+          }
           const personal = db.prepare("SELECT personal FROM preferences WHERE id=1").get()?.personal;
           const prefs = personal ? preferences(JSON.parse(String(personal))) : defaults;
-          const prepare=()=>spaces.prepare(prefs.workspace, match.app, match.ticket, repo);
+          const prepare=()=>spaces.prepare(prefs.workspace, match.app, match.ticket, repo, id);
           if(action==='prepareWorkspace')return prepare();
           const {app,ticket}=match;
           const scope=JSON.stringify([app.id,ticket.environment]);
-          const work=spaces.lookup(String(id));
-          if(action==='qa'){
+          if(checking){
             if(!work)throw Error('Prepare the ticket worktree first.');
             const target=[app.dev,app.test][ticket.environment];
             if(!target)throw Error('Check the application state mapping and refresh Live tickets.');
             const verify=async()=>{
               await prepare();
-              if(eligible.get(String(id))!==match || read.get()?.profile!=='Live' || runner.read(String(id))?.status==='running')throw Error('Stop the session and refresh Live tickets before running.');
+              if(eligible.get(base)!==match || read.get()?.profile!=='Live' || runner.read(String(id))?.status==='running')throw Error('Stop the session and refresh Live tickets before running.');
             };
-            return verify().then(()=>qa.request(work,scope,target,args[1] as QARequest,async()=>{
+            if(action==='review'&&(args[1] as ReviewRequest)?.op==='cancel')qa.cancel(work.directory);
+            return verify().then(async()=>{
+              if(publish.busy(work.directory))throw Error('Review in progress.');
+              if(action==='review'){
+                const input=args[1] as ReviewRequest;
+                if(input?.op==='publish'&&qa.busy(work.directory))throw Error('Wait for testing to finish.');
+                return publish.request(work,app.ado,ticket.id,ticket.acceptanceCriteria,qa.history(work.directory),input,verify);
+              }
+              return qa.request(work,scope,target,args[1] as QARequest,async()=>{
               const fresh=await adoTickets(app,prefs);
-              if(!fresh.some(t=>jobId(app,t)===id))throw Error('Ticket state, eligibility or readiness changed. Refresh Live tickets and reopen Studio.');
+              if(!fresh.some(t=>jobId(app,t)===base))throw Error('Ticket state, eligibility or readiness changed. Refresh Live tickets and reopen Studio.');
               await verify();
-            }));
+            },ticket.id,ticket.environment?'Test':'Dev');});
           }
-          if(work && qa.busy(work.directory))throw Error('Wait for the draft check to finish.');
+          if(work && (qa.busy(work.directory)||publish.busy(work.directory)))throw Error('Wait for the draft check to finish.');
           const {agent,model}=preferences({...prefs,agent:args[2],model:args[3]});
-          return runner.start(String(id),agent,model,match.ticket,prepare,prefs.limit,criteria=>open(String(id),{url:match.ticket.environment?match.app.test:match.app.dev,criteria}),args[4] as LoginHelper|undefined,qa.accounts(scope).map(({role,username,password})=>({role,username,password})));
+          const accounts=qa.accounts(scope);
+          const requested=args[4] as string|LoginHelper|undefined;
+          const ref=accounts.find(a=>a.role===requested);
+          if(typeof requested==='string'&&!ref)throw Error('Account unavailable. Check Applications → Test accounts.');
+          const login=ref ? {role:ref.role,username:ref.username,password:ref.password} : typeof requested==='object'&&requested ? {username:requested.username,password:requested.password} : undefined;
+          return runner.start(id,agent,model,ticket,prepare,prefs.limit,criteria=>{
+            const url=ticket.environment?app.test:app.dev;
+            if(!ref)return open(id,{url,criteria});
+            if(eligible.get(base)!==match || read.get()?.profile!=='Live')throw Error('Refresh Live tickets before signing in.');
+            const values=qa.resolveLogin(ref,scope,spaces.lookup(id)!);
+            return open(id,{url,criteria,login:{username:values[ref.username],password:values[ref.password]}});
+          },login,accounts.map(({role,username,password})=>({role,username,password})));
         }
         if (action === "refresh" && args.length === 2) {
           if (read.get()?.profile !== "Live") throw Error("Live provider request required");
@@ -183,7 +222,13 @@ export function openProfiles(path: string, vault?:Vault) {
             const live = linkedTickets.map(ticket => {
               const id = jobId(app, ticket);
               eligible.set(id, { app, ticket });
-              return { ...ticket, jobId: id, workspace: spaces.lookup(id) };
+              return {
+                ...ticket, jobId: id, workspace: spaces.lookup(id),
+                attempts: attempts?.all(id).map(row => {
+                  const jobId = String(row.id);
+                  return { jobId, workspace: spaces.lookup(jobId) };
+                }),
+              };
             });
             return { tickets: live, pullRequests: pullRequests.flat() };
           });

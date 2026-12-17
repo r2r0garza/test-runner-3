@@ -6,6 +6,45 @@ import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { browserSession } from "./studio.ts";
 
+test('saved role signs in before exploration and pauses on MFA or an unsafe form', async t => {
+  const login = {username:'synthetic-user',password:'synthetic-pass'};
+  let posts=0;
+  const server=createServer((req,res)=>{
+    res.setHeader('Content-Type','text/html');
+    if(req.method==='POST'){
+      posts++;
+      let body='';
+      req.on('data',chunk=>body+=chunk);
+      req.on('end',()=>{
+        assert.deepEqual(Object.fromEntries(new URLSearchParams(body)),login);
+        res.end(req.url==='/mfa'?'<input autocomplete="one-time-code">':`<h1>Home</h1><h2>${login.username}</h2>`);
+      });
+      return;
+    }
+    res.end(`<form method="post" action="${req.url==='/unsafe'?'https://outside.invalid':req.url}"><input name="username"><input type="password" name="password"><button>Sign in</button></form>`);
+  }).listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>{server.close()});
+  for(const path of ['/home','/mfa','/unsafe']){
+    const b=browserSession({url:`http://127.0.0.1:${(server.address() as {port:number}).port}${path}`,login,criteria:[]});
+    try{
+      await b.ready;
+      assert.equal(await b.call({op:'paused'}),path!=='/home');
+      assert.deepEqual(b.actions,[]);
+      if(path==='/home'){
+        const snapshot=JSON.stringify(await b.call({op:'snapshot'},true));
+        assert.match(snapshot,/Home/);
+        assert.doesNotMatch(snapshot,/synthetic/);
+      }else{
+        let paused=false;b.onControl(value=>paused=value);assert.ok(paused);
+        await assert.rejects(b.call({op:'snapshot'},true));
+        await b.call({op:'resume'});assert.equal(paused,false);
+      }
+    }finally{b.close()}
+  }
+  assert.equal(posts,2);
+});
+
 test(
   "two Chromium flows, one private MCP connection, handoff and origin enforcement",
   { timeout: 30000 },

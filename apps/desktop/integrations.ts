@@ -42,7 +42,7 @@ export function providerError(command: string, error: unknown): never {
     .slice(0, 240);
   throw Error(`${command} request failed${safe ? `: ${safe}` : ". Check sign-in, connectivity and permissions."}`);
 }
-const runDefault = async (command: string, args: string[]) => {
+export const runDefault = async (command: string, args: string[]) => {
   try {
     const { stdout, stderr } = await exec(command, args, { timeout: 30_000, maxBuffer: 4_000_000 });
     return stdout.trim() ? stdout : stderr;

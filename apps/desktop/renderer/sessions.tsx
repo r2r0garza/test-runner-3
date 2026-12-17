@@ -31,6 +31,8 @@ type Job = {
 const same = (a: Ticket, b: Ticket) =>
   a === b || (!!a.jobId && a.jobId === b?.jobId);
 const running = (job: Job) => job.stage > 0 && job.stage < 7;
+const ticketLabel = (t: Ticket) =>
+  `#${t.id} · ${t.title}${t.baseJobId ? ` · Dev attempt ${t.jobId?.slice(-8)}` : t.attempts?.length ? ' · Original' : ''}`;
 export function useSessions(
   tickets: Ticket[],
   apps: Application[],
@@ -38,11 +40,21 @@ export function useSessions(
   canDispatch = true,
 ) {
   const [history, setJobs] = useState<Job[]>([]),
+    [newAttempts, setNewAttempts] = useState<{ jobId: string; baseJobId: string }[]>([]),
     [enabled, setEnabled] = useState(false),
     [last, setLast] = useState(0);
   const jobs = history.filter(
-    (j) => !j.ticket.jobId || tickets.some((t) => same(t, j.ticket)),
+    (j) => !j.ticket.jobId || tickets.some((t) => same(t, j.ticket) || t.jobId === j.ticket.baseJobId),
   );
+  const studioTickets = tickets.flatMap(ticket => {
+    if (!ticket.attempts) return [ticket];
+    const attempts = new Map(ticket.attempts.map(run => [run.jobId, { ...ticket, ...run, baseJobId: ticket.jobId }]));
+    for (const { jobId, baseJobId } of newAttempts) {
+      if (baseJobId === ticket.jobId && !attempts.has(jobId))
+        attempts.set(jobId, { ...ticket, jobId, baseJobId, workspace: undefined });
+    }
+    return [ticket, ...attempts.values()];
+  });
   const active = jobs.filter(running);
   const pending = tickets
     .filter(
@@ -60,7 +72,7 @@ export function useSessions(
     agent: number,
     repo: string,
     model = prefs.model,
-    login?: LoginHelper,
+    login?: LoginHelper | string,
   ) {
     if (!canDispatch) return;
     const workspace =
@@ -165,6 +177,13 @@ export function useSessions(
     active,
     jobs,
     pending,
+    studioTickets,
+    async createFreshAttempt(ticket: Ticket, id: string) {
+      const jobId = await window.relay.createDevAttempt(id);
+      const baseJobId = ticket.baseJobId ?? id;
+      setNewAttempts(old => [...old, { jobId, baseJobId }]);
+      return { ...ticket, jobId, baseJobId, workspace: undefined };
+    },
     enabled,
     last,
     poll,
@@ -193,11 +212,11 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
         </h2>
         {list.length ? (
           list.map((t) => {
-            const job = jobs.find((j) => j.ticket === t);
+            const job = jobs.find((j) => same(j.ticket, t));
             return (
               <Button
                 variant="ghost"
-                key={t.id}
+                key={t.jobId ?? t.id}
                 className="job"
                 onClick={() => pick(t)}
               >
@@ -207,7 +226,7 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
                     #{t.id} · {apps[t.app].name} / {envs[t.env]}
                   </small>
                   <br />
-                  {t.title}
+                  {t.baseJobId ? ticketLabel(t) : t.title}
                 </span>
                 <span className="ml-auto text-primary">
                   {job
@@ -275,7 +294,7 @@ export function Automation({ state, prefs, apps, pick }: SessionProps) {
               <Button
                 variant="outline"
                 className="box pad stack text-left h-auto whitespace-normal"
-                key={j.ticket.id}
+                key={j.ticket.jobId ?? j.ticket.id}
                 onClick={() => pick(j.ticket)}
               >
                 <span>
@@ -352,7 +371,8 @@ export function Studio({
   chosen,
 }: SessionProps & { tickets: Ticket[]; chosen: Ticket }) {
   const [error, setError] = useState(false);
-  const [login, setLogin] = useState<LoginHelper>();
+  const [login, setLogin] = useState<LoginHelper|string>();
+  const [roles,setRoles]=useState<string[]>([]);
   const t =
     tickets.find((x) => same(x, chosen)) ??
     state.jobs.find((j) => same(j.ticket, chosen))?.ticket ??
@@ -366,6 +386,16 @@ export function Studio({
   }>();
   const [saved, setSaved] = useState<{ id: string; session: Session }>();
   const id = t?.jobId;
+  const appId=t && apps[t.app]?.id;
+  useEffect(()=>{
+    let current=true;
+    setLogin(undefined);setRoles([]);
+    if(id && appId)void window.relay.testAccounts(appId,t.env).then(rows=>{if(current)setRoles(rows.map(a=>a.role))}).catch(()=>{});
+    return ()=>{current=false};
+  },[id,appId,t?.env]);
+  const [manual,setManual]=useState<{id:string;workspace:Ticket['workspace']}>();
+  const [setup,setSetup]=useState('');
+  const [creating, setCreating] = useState(false);
   useEffect(() => {
     if (id && !job)
       void window.relay
@@ -391,7 +421,7 @@ export function Studio({
         ? selection
         : prefs
       : { agent: demoAgent, model: "" };
-    const workspace = job?.workspace ?? ticket.workspace;
+    const workspace = job?.workspace ?? ticket.workspace ?? (manual?.id===id?manual?.workspace:undefined);
     const currentRepo =
       workspace?.repo ??
       (busy ? job.repo : repo && repos.includes(repo) ? repo : app.defaultQA);
@@ -423,7 +453,7 @@ export function Studio({
             <Choice
               label="Select ticket"
               value={options.indexOf(ticket)}
-              items={options.map((x) => `#${x.id} · ${x.title}`)}
+              items={options.map(ticketLabel)}
               onChange={(i) => pick(options[i])}
             />
             <span className="pill">{envs[ticket.env]}</span>
@@ -464,8 +494,10 @@ export function Studio({
                 }
               />
             )}
+            {id&&!workspace&&!busy&&<Button variant="outline" disabled={setup==='Preparing…'} onClick={async()=>{setSetup('Preparing…');try{setManual({id,workspace:await window.relay.prepareWorkspace(id,currentRepo)});setSetup('Open Spec to run tests.')}catch(e){setSetup(String(e))}}}>Prepare manual run</Button>}
+            {setup&&<span role="status">{setup}</span>}
             <Button
-              disabled={!busy && (!state.canDispatch || job?.preparing)}
+              disabled={creating || (!busy && (!state.canDispatch || job?.preparing))}
               onClick={() =>
                 busy
                   ? id
@@ -482,6 +514,25 @@ export function Studio({
                   ? "Resume session"
                   : "Start session"}
             </Button>
+            {id && ticket.attempts && workspace && !busy && (
+              <Button
+                variant="outline"
+                disabled={creating || !state.canDispatch || job?.preparing}
+                onClick={async () => {
+                  setCreating(true);
+                  setSetup('');
+                  try {
+                    pick(await state.createFreshAttempt(ticket, id));
+                  } catch (e) {
+                    setSetup(String(e));
+                  } finally {
+                    setCreating(false);
+                  }
+                }}
+              >
+                Start fresh
+              </Button>
+            )}
           </div>
           {id && !busy && (
             <div className="stack">
@@ -492,14 +543,18 @@ export function Studio({
                   onChange={(e) =>
                     setLogin(
                       e.target.checked
-                        ? { username: "QA_USERNAME", password: "QA_PASSWORD" }
+                        ? roles[0] ?? { username: "QA_USERNAME", password: "QA_PASSWORD" }
                         : undefined,
                     )
                   }
                 />
                 Sign in first and request a login helper
               </label>
-              {login && (
+              {login && roles.length>0 && <div className="row flex-wrap">
+                <Choice label="Sign-in role" items={[...roles,'Sign in manually']} value={typeof login==='string'?roles.indexOf(login):roles.length} onChange={i=>setLogin(roles[i]??{username:'QA_USERNAME',password:'QA_PASSWORD'})}/>
+                {typeof login==='string' && <p>Relay will try to sign in as {login} and pause if you need to finish.</p>}
+              </div>}
+              {login && typeof login!=='string' && (
                 <>
                   <p>
                     Enter variable names only, never credentials. You sign in

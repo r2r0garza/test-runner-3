@@ -25,7 +25,7 @@ function safe(value: string) {
 function samplePage([area, action, result, description]: string[]) {
   return `<!doctype html><style>body{font:22px system-ui;color:#1b2034;margin:0;padding:9% 12%;border-top:8px solid #6044df}p{color:#646e87}button{font:inherit;background:#6044df;color:white;padding:14px 24px;border:0;border-radius:10px}h2{color:#06796e}</style><h1>${area}</h1><p>${description}</p><button onclick="document.querySelector('h2').hidden=false">${action}</button><h2 hidden>${result}</h2>`;
 }
-async function launch({ url, sample, criteria }: Launch) {
+async function launch({ url, sample, criteria, login }: Launch) {
   origin = new URL(url).origin;
   const browser = await chromium.launch({ chromiumSandbox: true });
   browser.on("disconnected", () => process.exit());
@@ -86,11 +86,37 @@ async function launch({ url, sample, criteria }: Launch) {
       void browser.close();
   });
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
+  if (login) {
+    try {
+      const target = new URL(page.url());
+      if (!allowed(target.href) || (target.protocol !== 'https:' && !['localhost','127.0.0.1','[::1]'].includes(target.hostname))) throw Error();
+      const password = page.locator('input[type=password]:visible');
+      await password.waitFor();
+      const form = page.locator('form').filter({has: password});
+      const user = form.locator('input:is([type=email],[type=text],:not([type])):visible');
+      const submit = form.getByRole('button',{name:/^\s*(sign in|log in|login|signin)\s*$/i});
+      if (await user.count() !== 1 || await password.count() !== 1 || await submit.count() !== 1 ||
+          !await submit.evaluate((button,origin)=>{
+            const form=button.closest('form');
+            return !!form && new URL(form.action).origin===origin && !button.hasAttribute('formaction') && !button.hasAttribute('formmethod') && !form.querySelector('[autocomplete="new-password"],[autocomplete="one-time-code"]') && (form.method==='post'||!form.hasAttribute('action')&&!form.querySelector('input[type=password][name]'));
+          },origin)) throw Error();
+      await user.fill(login.username);
+      await password.fill(login.password);
+      await submit.click();
+      await password.waitFor({state:'hidden'});
+      await page.waitForLoadState('domcontentloaded');
+      if (!allowed(page.url()) || await page.locator('input[autocomplete="one-time-code"]:visible,input[name*=otp i]:visible').count() || await page.getByText(/verification code|two.factor authentication|verify your identity/i).first().isVisible()) throw Error();
+    } catch {
+      human = true;
+      notice = 'Complete sign-in in Studio, then resume.';
+    }
+  }
   async function image() {
     const data = await page.screenshot({
       type: "jpeg",
       quality: 72,
       mask: [
+        ...(login ? [page.getByText(login.username), page.getByText(login.password)] : []),
         page.locator(
           "iframe,canvas,video,[data-sensitive],[contenteditable],input,textarea,select,[role=textbox],pre,code,[autocomplete]:not(form), [id*=secret i],[class*=secret i],[id*=token i],[class*=token i]",
         ),
@@ -126,7 +152,7 @@ async function launch({ url, sample, criteria }: Launch) {
           })),
       );
     return targets.map((t) =>
-      Object.fromEntries(Object.entries(t).filter(([, v]) => v && safe(v))),
+      Object.fromEntries(Object.entries(t).filter(([, v]) => v && safe(v) && (!login || (!v.includes(login.username) && !v.includes(login.password))))),
     );
   }
   async function perform(input: Input, agent: boolean) {
@@ -281,7 +307,7 @@ async function launch({ url, sample, criteria }: Launch) {
       });
     },
   );
-  process.send!({ ready: true });
+  process.send!({ ready: true, result: human ? 'manual' : undefined });
 }
 process.once(
   "message",

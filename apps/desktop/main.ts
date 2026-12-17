@@ -2,9 +2,10 @@ import { app, BrowserWindow, ipcMain, dialog, shell, safeStorage } from "electro
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { openProfiles } from "./profile";
+const devUrl = !app.isPackaged && process.env.ELECTRON_RENDERER_URL;
 const url =
-  !app.isPackaged && process.env.ELECTRON_RENDERER_URL
-    ? new URL(process.env.ELECTRON_RENDERER_URL).href
+  devUrl
+    ? new URL(devUrl).href
     : pathToFileURL(join(__dirname, "../renderer/index.html")).href;
 let win: BrowserWindow | undefined;
 function createWindow() {
@@ -39,7 +40,7 @@ function fail(error: unknown) {
 app
   .whenReady()
   .then(() => {
-    const store = openProfiles(join(app.getPath("userData"), "relay.sqlite"), safeStorage);
+    const store = openProfiles(join(app.getPath("userData"), "relay.sqlite"), safeStorage, !!devUrl);
     app.once("will-quit", store.close);
     app.on('browser-window-created', (_, window) => {
       window.on('closed', store.stop);
@@ -67,8 +68,9 @@ app
       "preferences",
       "tools",
       "refresh",
-      "prepareWorkspace", "qa", "testAccounts",
+      "prepareWorkspace", "qa", "review", "testAccounts",
       "startAgent", "activity", "cancelAgent", "browser", "explore", "sample",
+      ...(devUrl ? ["createDevAttempt"] : []),
     ])
       ipcMain.handle("profile:" + action, (event, ...args) =>
         store.request(

@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Page } from "playwright";
-export type Launch = { url: string; sample?: string[]; criteria: string[] };
+export type Launch = { url: string; sample?: string[]; criteria: string[]; login?: {username:string;password:string} };
 export type Frame = {
   image: string;
   human: boolean;
@@ -226,6 +226,7 @@ export function browserSession(options: Launch) {
           pending.get(0)?.reject(Error(error));
           return close();
         }
+        if (!id && result === 'manual') paused = true;
         const p = pending.get(id);
         pending.delete(id);
         if (error) p?.reject(Error("Browser action denied " + error));

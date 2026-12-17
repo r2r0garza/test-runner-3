@@ -111,7 +111,7 @@ function Workspace({
     [apps, setApps] = useState(live ? [] : samples),
     [filters, setFilters] = useState(initialFilters),
     [runs, setRuns] = useState(live ? [] : initialRuns),
-    [chosen, choose] = useState(tickets[0]),
+    [chosen, choose] = useState<Ticket>(tickets[0]),
     [prefs, setPrefs] = useState(defaults),
     [synced, setSynced] = useState(false),
     [liveTickets, setLiveTickets] = useState<{ app: number; ticket: Ticket }[]>([]),
@@ -541,9 +541,9 @@ function Workspace({
         )}
         {page === 2 && (
           <Studio
-            key={chosen.id}
+            key={chosen.jobId ?? chosen.id}
             {...{ state, prefs, apps, pick, chosen }}
-            tickets={visible}
+            tickets={state.studioTickets}
           />
         )}
         {live && !apps.length && <p className="mt-3">Add your first application. Configuration is local.</p>}

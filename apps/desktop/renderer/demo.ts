@@ -77,7 +77,7 @@ export const tickets = [
   priority: [0, 0, 1, 0, 2, 1, 1, 2][i % 8],
   bug: [1, 3, 7, 14].includes(i),
 }));
-export type Ticket = (typeof tickets)[number] & Partial<Pick<import("../profile").LiveTicket, "jobId" | "workspace">>;
+export type Ticket = (typeof tickets)[number] & Partial<Pick<import("../profile").LiveTicket, "jobId" | "workspace" | "attempts">> & { baseJobId?: string };
 function demoFields(t: Ticket) {
   return {
     Priority: ["High", "Medium", "Low"][t.priority],
